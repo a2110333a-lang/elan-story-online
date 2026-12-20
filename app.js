@@ -2358,6 +2358,10 @@ function panelCharacter() {
     '<div class="sub">Lv.' + char.level + '（EXP ' + fmt(char.exp) + '/' + fmt(expNeed(char.level)) + '）　Job Lv.' + char.jobLevel +
     '（' + fmt(char.jobExp) + '/' + fmt(jobExpNeed(char.jobLevel)) + '）　擊殺 ' + fmt(char.kills) + '</div></div>' +
     '<div>💰 ' + fmt(char.zeny) + '</div></div>';
+  if ((char.job === 'novice' && char.jobLevel >= 10) || (!char.secondJob && char.job !== 'novice' && char.jobLevel >= 20)) {
+    html += '<div class="list-row" style="border:2px solid #f0b64a;background:rgba(240,182,74,.15)"><div class="grow"><b>🎉 可以轉職了！</b>' +
+      '<div class="sub">往下捲到「轉職」區塊，選一個職業點「轉職」按鈕。</div></div></div>';
+  }
   html += '<div class="stat-grid">' +
     [['HP', Math.ceil(char.hp) + '/' + d.maxHp], ['SP', Math.ceil(char.sp) + '/' + d.maxSp],
      ['ATK', d.atk], ['MATK', d.matk], ['DEF', d.def], ['暴擊率', d.crit.toFixed(0) + '%']]
@@ -2739,7 +2743,9 @@ function handleAction(d) {
       if (char.points > 0) { char.points--; char.stats[d.k]++; calcDerived(); sendJoin(); }
       break;
     case 'jobchange': {
-      if (char.job !== 'novice' || char.jobLevel < 10) break;
+      if (char.job !== 'novice') { toast('你已經轉職過了，目前是' + jobName(char)); break; }
+      if (char.jobLevel < 10) { toast('Job Lv.10 才能轉職，目前 Job Lv.' + char.jobLevel); break; }
+      if (!confirm('確定要轉職成為「' + jobDef(d.job).name + '」嗎？轉職後 Job 等級會重置為 1。')) break;
       char.job = d.job; char.jobLevel = 1; char.jobExp = 0;
       calcDerived(); char.hp = derived.maxHp; char.sp = derived.maxSp;
       toast('🎉 轉職成為' + jobName(char) + '！');
