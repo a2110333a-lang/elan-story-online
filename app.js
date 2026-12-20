@@ -872,7 +872,7 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
 function showScreen(id) {
   ['authScreen', 'selectScreen', 'gameScreen'].forEach((s) => $(s).classList.toggle('hidden', s !== id));
   inGame = id === 'gameScreen';
-  if (inGame) resizeCanvas();
+  if (inGame) resizeCanvas(); else stopMusic();
 }
 
 /* ---------------- 登入 / 註冊 ---------------- */
@@ -1044,6 +1044,7 @@ function startGame(slot) {
   party = null; renderPartyFrames(); hidePartyInvite();
   $('autoBtn').classList.remove('on');
   showScreen('gameScreen');
+  setMusicTheme(themeKey(mapDef(char.map)));
   buildHotbar(); updateHud(); renderChat();
   spawnLocalMonsters();
   connectWs();
@@ -1086,6 +1087,288 @@ function toast(text) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
+
+/* ---------------- 音效 / 背景音樂（Web Audio 合成，無外部音檔） ---------------- */
+const soundSettings = (() => {
+  const def = { sfx: true, music: true, volume: 0.7, muted: false };
+  try {
+    const raw = localStorage.getItem('elan_sound');
+    if (raw) Object.assign(def, JSON.parse(raw) || {});
+  } catch (e) { /* localStorage 不可用就用預設 */ }
+  def.volume = clamp(+def.volume || 0, 0, 1);
+  return def;
+})();
+function saveSoundSettings() {
+  try { localStorage.setItem('elan_sound', JSON.stringify(soundSettings)); } catch (e) { /* 忽略 */ }
+}
+let audioCtx = null, masterGain = null, sfxGain = null, musicGain = null, noiseBuffer = null;
+const sfxLastAt = {}; // 同種音效節流，避免自動戰鬥洗頻
+function ensureAudio() {
+  try {
+    if (!audioCtx) {
+      // 還沒有使用者手勢就不建立（避免 autoplay 警告與 suspended context）
+      if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return null;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = soundSettings.muted ? 0 : soundSettings.volume;
+      masterGain.connect(audioCtx.destination);
+      sfxGain = audioCtx.createGain(); sfxGain.gain.value = 0.9; sfxGain.connect(masterGain);
+      musicGain = audioCtx.createGain(); musicGain.gain.value = 0.32; musicGain.connect(masterGain);
+      const len = audioCtx.sampleRate;
+      noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  } catch (e) { return null; } // 不支援/被擋就靜默降級
+}
+function applySoundSettings() {
+  saveSoundSettings();
+  if (masterGain && audioCtx) {
+    masterGain.gain.setTargetAtTime(soundSettings.muted ? 0 : soundSettings.volume, audioCtx.currentTime, 0.03);
+  }
+  const btn = $('muteBtn');
+  if (btn) btn.innerHTML = (soundSettings.muted ? '🔇' : '🔊') + '<span>音效</span>';
+  if (!soundSettings.music || soundSettings.muted) stopMusic();
+  else maybeStartMusic();
+}
+// 第一次使用者手勢才建立 AudioContext（autoplay 政策）；之後手勢負責 resume
+['pointerdown', 'click', 'keydown'].forEach((ev) =>
+  window.addEventListener(ev, () => { if (ensureAudio()) maybeStartMusic(); }, { passive: true }));
+document.addEventListener('visibilitychange', () => {
+  if (!audioCtx || !musicGain) return;
+  // 分頁隱藏時音樂降到近乎無聲，回到前景恢復
+  musicGain.gain.setTargetAtTime(document.hidden ? 0.001 : 0.32, audioCtx.currentTime, 0.15);
+});
+function sfxReady(kind, minGapMs) {
+  if (!soundSettings.sfx || soundSettings.muted) return false;
+  const now = performance.now();
+  if (minGapMs && now - (sfxLastAt[kind] || 0) < minGapMs) return false;
+  sfxLastAt[kind] = now;
+  return !!ensureAudio();
+}
+// 合成單音：oscillator + 音高滑動 + 包絡
+function tone(freq, dur, opts) {
+  const o = opts || {};
+  const t0 = audioCtx.currentTime + (o.delay || 0);
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = o.type || 'sine';
+  osc.frequency.setValueAtTime(freq, t0);
+  if (o.slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, o.slideTo), t0 + dur);
+  const vol = o.vol != null ? o.vol : 0.2;
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + (o.attack || 0.008));
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(g); g.connect(o.dest || sfxGain);
+  osc.start(t0); osc.stop(t0 + dur + 0.05);
+}
+// 合成噪聲：noise buffer + 濾波掃頻（揮擊 whoosh、命中 thud）
+function noise(dur, opts) {
+  const o = opts || {};
+  const t0 = audioCtx.currentTime + (o.delay || 0);
+  const src = audioCtx.createBufferSource();
+  src.buffer = noiseBuffer; src.loop = true;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = o.filterType || 'bandpass';
+  filter.Q.value = o.q || 1.1;
+  filter.frequency.setValueAtTime(o.from || 1200, t0);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(40, o.to || 300), t0 + dur);
+  const g = audioCtx.createGain();
+  const vol = o.vol != null ? o.vol : 0.18;
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + (o.attack || 0.01));
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  src.connect(filter); filter.connect(g); g.connect(sfxGain);
+  src.start(t0); src.stop(t0 + dur + 0.05);
+}
+function arp(notes, stepSec, opts) {
+  notes.forEach((f, i) => tone(f, (opts && opts.dur) || 0.22,
+    Object.assign({}, opts, { delay: i * stepSec })));
+}
+
+/* ----- 各種音效 ----- */
+function sfxSwing(job, skillType) {
+  if (!sfxReady('swing', 80)) return;
+  if (skillType === 'aoe') { noise(0.35, { from: 500, to: 2400, vol: 0.16 }); tone(220, 0.3, { type: 'sawtooth', slideTo: 660, vol: 0.05 }); }
+  else if (job === 'archer') { noise(0.16, { from: 2600, to: 700, vol: 0.13 }); tone(880, 0.1, { type: 'triangle', slideTo: 440, vol: 0.05 }); }
+  else if (job === 'mage' || job === 'acolyte') { tone(660, 0.22, { type: 'sine', slideTo: 1320, vol: 0.09 }); tone(990, 0.18, { type: 'triangle', slideTo: 1760, vol: 0.05, delay: 0.03 }); }
+  else if (job === 'merchant') { noise(0.14, { from: 900, to: 250, vol: 0.16 }); tone(1568, 0.12, { type: 'square', vol: 0.035, delay: 0.02 }); tone(2093, 0.1, { type: 'square', vol: 0.03, delay: 0.06 }); }
+  else if (job === 'thief') { noise(0.1, { from: 3200, to: 900, vol: 0.12 }); }
+  else if (job === 'swordsman' || job === 'swordman') { noise(0.18, { from: 1800, to: 350, vol: 0.17 }); }
+  else { noise(0.12, { from: 700, to: 200, vol: 0.14 }); } // 初心者揮拳
+}
+function sfxHit(crit, aoe) {
+  if (!sfxReady('hit', 70)) return;
+  noise(crit ? 0.22 : 0.13, { filterType: 'lowpass', from: crit ? 2600 : 1600, to: 180, vol: crit ? 0.3 : 0.2 });
+  tone(crit ? 180 : 140, 0.12, { type: 'sine', slideTo: 60, vol: crit ? 0.28 : 0.18 });
+  if (crit) { tone(1568, 0.18, { type: 'triangle', vol: 0.12 }); tone(2349, 0.14, { type: 'triangle', vol: 0.08, delay: 0.04 }); }
+  if (aoe) noise(0.3, { filterType: 'lowpass', from: 900, to: 90, vol: 0.22 });
+}
+function sfxMonsterDie() {
+  if (!sfxReady('die', 120)) return;
+  tone(392, 0.16, { type: 'triangle', slideTo: 196, vol: 0.14 });
+  noise(0.2, { filterType: 'lowpass', from: 800, to: 120, vol: 0.1 });
+}
+function sfxSkill(type) {
+  if (!sfxReady('skill', 120)) return;
+  if (type === 'heal') arp([659, 880, 1047, 1319], 0.07, { type: 'sine', vol: 0.11, dur: 0.3 });
+  else if (type === 'buff') arp([523, 659, 784, 1047], 0.06, { type: 'triangle', vol: 0.12, dur: 0.32 });
+  else if (type === 'aoe') { tone(196, 0.4, { type: 'sawtooth', slideTo: 784, vol: 0.07 }); noise(0.4, { from: 400, to: 3000, vol: 0.12 }); }
+  else tone(740, 0.2, { type: 'triangle', slideTo: 1480, vol: 0.09 });
+}
+function sfxHurt() {
+  if (!sfxReady('hurt', 200)) return;
+  tone(220, 0.16, { type: 'square', slideTo: 110, vol: 0.09 });
+  noise(0.1, { filterType: 'lowpass', from: 900, to: 200, vol: 0.1 });
+}
+function sfxDeath() {
+  if (!sfxReady('death', 500)) return;
+  arp([392, 330, 262, 196], 0.16, { type: 'triangle', vol: 0.14, dur: 0.35 });
+}
+function sfxPotion() {
+  if (!sfxReady('potion', 150)) return;
+  tone(520, 0.14, { type: 'sine', slideTo: 780, vol: 0.1 });
+  tone(780, 0.12, { type: 'sine', slideTo: 1040, vol: 0.08, delay: 0.09 });
+  noise(0.08, { from: 2000, to: 3200, vol: 0.04 });
+}
+function sfxCoin() {
+  if (!sfxReady('coin', 160)) return;
+  tone(1568, 0.09, { type: 'square', vol: 0.045 });
+  tone(2093, 0.16, { type: 'square', vol: 0.045, delay: 0.06 });
+}
+function sfxItem() {
+  if (!sfxReady('item', 200)) return;
+  arp([880, 1175, 1568], 0.06, { type: 'triangle', vol: 0.11, dur: 0.2 });
+}
+function sfxLevelUp() {
+  if (!sfxReady('levelup', 400)) return;
+  arp([523, 659, 784, 1047, 1319], 0.09, { type: 'triangle', vol: 0.15, dur: 0.35 });
+  tone(262, 0.5, { type: 'sine', vol: 0.08 });
+}
+function sfxFanfare() { // 轉職 / 主線完成
+  if (!sfxReady('fanfare', 400)) return;
+  arp([523, 523, 523, 659, 784, 1047], 0.11, { type: 'triangle', vol: 0.16, dur: 0.4 });
+  arp([262, 330, 392, 523], 0.11, { type: 'sine', vol: 0.09, dur: 0.5 });
+}
+function sfxQuest() {
+  if (!sfxReady('quest', 300)) return;
+  arp([784, 988, 1175], 0.08, { type: 'triangle', vol: 0.13, dur: 0.3 });
+}
+function sfxRefine(ok) {
+  if (!sfxReady('refine', 200)) return;
+  if (ok) { noise(0.08, { from: 3000, to: 5000, vol: 0.08 }); arp([1047, 1319, 1568], 0.07, { type: 'triangle', vol: 0.12, dur: 0.25 }); }
+  else { tone(330, 0.25, { type: 'sawtooth', slideTo: 165, vol: 0.09 }); noise(0.2, { filterType: 'lowpass', from: 1200, to: 150, vol: 0.12 }); }
+}
+function sfxClick() {
+  if (!sfxReady('click', 50)) return;
+  tone(880, 0.05, { type: 'triangle', vol: 0.06 });
+}
+function sfxPanel() {
+  if (!sfxReady('panel', 120)) return;
+  tone(587, 0.09, { type: 'sine', slideTo: 880, vol: 0.08 });
+}
+function sfxTeleport() {
+  if (!sfxReady('teleport', 300)) return;
+  tone(440, 0.45, { type: 'sine', slideTo: 1760, vol: 0.1 });
+  noise(0.4, { from: 600, to: 3600, vol: 0.06 });
+}
+function sfxChat() {
+  if (!sfxReady('chat', 150)) return;
+  tone(1047, 0.07, { type: 'sine', vol: 0.07 });
+}
+function sfxToggle(on) {
+  if (!sfxReady('toggle', 120)) return;
+  if (on) arp([659, 988], 0.06, { type: 'triangle', vol: 0.11, dur: 0.16 });
+  else arp([988, 659], 0.06, { type: 'triangle', vol: 0.09, dur: 0.16 });
+}
+function sfxError() {
+  if (!sfxReady('error', 250)) return;
+  tone(160, 0.18, { type: 'square', slideTo: 120, vol: 0.07 });
+}
+function sfxInvite() {
+  if (!sfxReady('invite', 400)) return;
+  arp([880, 880, 1175], 0.12, { type: 'sine', vol: 0.12, dur: 0.25 });
+}
+
+/* ----- 背景音樂：合成和弦琶音，依地圖主題變調 ----- */
+const MUSIC_THEMES = {
+  // root: 主音 MIDI；chords: 每小節和弦（相對 root 的半音）；arp: 八分音符琶音型（和弦音索引，-1 休止）
+  town:   { bpm: 92,  root: 60, wave: 'triangle', chords: [[0, 4, 7], [7, 11, 14], [9, 12, 16], [5, 9, 12]], arp: [0, 1, 2, 1, 0, 1, 2, 1], bassEvery: 4 },
+  plains: { bpm: 106, root: 62, wave: 'triangle', chords: [[0, 4, 7], [5, 9, 12], [7, 11, 14], [0, 4, 7]], arp: [0, 2, 1, 2, 0, 2, 1, 2], bassEvery: 2 },
+  forest: { bpm: 76,  root: 57, wave: 'sine',     chords: [[0, 3, 7], [8, 12, 15], [3, 7, 10], [10, 14, 17]], arp: [0, -1, 1, 2, -1, 1, 2, -1], bassEvery: 8 },
+  ruins:  { bpm: 66,  root: 50, wave: 'triangle', chords: [[0, 3, 7], [0, 3, 7], [8, 12, 15], [7, 11, 14]], arp: [0, -1, -1, 1, -1, 2, -1, -1], bassEvery: 8 },
+  canyon: { bpm: 116, root: 52, wave: 'sawtooth', chords: [[0, 3, 7], [0, 3, 7], [5, 8, 12], [7, 10, 14]], arp: [0, 0, 1, 0, 2, 1, 0, 1], bassEvery: 2 },
+  snow:   { bpm: 72,  root: 65, wave: 'sine',     chords: [[0, 4, 7], [9, 12, 16], [5, 9, 12], [7, 11, 14]], arp: [2, -1, 1, -1, 0, -1, 1, 2], bassEvery: 8 }
+};
+let musicTimer = null, musicTheme = 'town', musicPendingTheme = null;
+let musicStep = 0, musicNextAt = 0;
+function midiFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+function musicNote(midi, at, dur, vol, type) {
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.value = midiFreq(midi);
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.exponentialRampToValueAtTime(vol, at + 0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  osc.connect(g); g.connect(musicGain);
+  osc.start(at); osc.stop(at + dur + 0.05);
+}
+function scheduleMusic() {
+  if (!audioCtx || document.hidden) { musicNextAt = 0; return; }
+  const theme = MUSIC_THEMES[musicTheme] || MUSIC_THEMES.town;
+  const stepDur = 60 / theme.bpm / 2; // 八分音符
+  if (!musicNextAt || musicNextAt < audioCtx.currentTime) musicNextAt = audioCtx.currentTime + 0.06;
+  while (musicNextAt < audioCtx.currentTime + 0.25) { // lookahead 排程
+    const bar = Math.floor(musicStep / 8) % theme.chords.length;
+    const chord = theme.chords[bar];
+    const idx = theme.arp[musicStep % 8];
+    if (idx >= 0) musicNote(theme.root + 12 + chord[idx % chord.length], musicNextAt, stepDur * 1.8, 0.11, theme.wave);
+    if (musicStep % theme.bassEvery === 0) {
+      musicNote(theme.root - 12 + chord[0], musicNextAt, stepDur * theme.bassEvery * 0.95, 0.13, 'sine');
+    }
+    if (musicStep % 8 === 0) { // 小節開頭鋪一層和弦墊
+      chord.forEach((n) => musicNote(theme.root + n, musicNextAt, stepDur * 8, 0.028, 'sine'));
+    }
+    musicStep++;
+    musicNextAt += stepDur;
+  }
+}
+function maybeStartMusic() {
+  if (!soundSettings.music || soundSettings.muted || !inGame) return;
+  if (!ensureAudio() || musicTimer) return;
+  musicNextAt = 0;
+  scheduleMusic();
+  musicTimer = setInterval(scheduleMusic, 100);
+}
+function stopMusic() {
+  if (musicTimer) { clearInterval(musicTimer); musicTimer = null; }
+  musicNextAt = 0;
+}
+function setMusicTheme(theme) {
+  if (!MUSIC_THEMES[theme]) theme = 'town';
+  if (theme === musicTheme && !musicPendingTheme) { maybeStartMusic(); return; }
+  if (!audioCtx || !musicTimer) { musicTheme = theme; maybeStartMusic(); return; }
+  // 淡出 → 切主題 → 淡入
+  musicPendingTheme = theme;
+  const t = audioCtx.currentTime;
+  musicGain.gain.cancelScheduledValues(t);
+  musicGain.gain.setValueAtTime(musicGain.gain.value, t);
+  musicGain.gain.linearRampToValueAtTime(0.001, t + 0.45);
+  setTimeout(() => {
+    if (musicPendingTheme) { musicTheme = musicPendingTheme; musicPendingTheme = null; musicStep = 0; musicNextAt = 0; }
+    if (musicGain && audioCtx && !document.hidden) {
+      musicGain.gain.cancelScheduledValues(audioCtx.currentTime);
+      musicGain.gain.setValueAtTime(0.001, audioCtx.currentTime);
+      musicGain.gain.linearRampToValueAtTime(0.32, audioCtx.currentTime + 0.6);
+    }
+  }, 480);
+}
+
 /* ---------------- 經驗 / 升級 ---------------- */
 function gainExp(amount, silent) {
   if (!char || amount <= 0) return;
@@ -1099,7 +1382,7 @@ function gainExp(amount, silent) {
   while (char.jobLevel < 50 && char.jobExp >= jobExpNeed(char.jobLevel)) {
     char.jobExp -= jobExpNeed(char.jobLevel);
     char.jobLevel++;
-    if (!silent) systemChat('🎉 Job 等級提升至 ' + char.jobLevel + '！');
+    if (!silent) { systemChat('🎉 Job 等級提升至 ' + char.jobLevel + '！'); sfxQuest(); }
     if (char.job === 'novice' && char.jobLevel >= 10) toast('Job Lv.10！到「角色」面板轉職吧');
     if (!char.secondJob && char.job !== 'novice' && char.jobLevel >= 20) toast('Job Lv.20！可進行二轉');
   }
@@ -1108,6 +1391,7 @@ function gainExp(amount, silent) {
     char.hp = derived.maxHp; char.sp = derived.maxSp;
     addFloater(char.x, char.y - 95, 'LEVEL UP! Lv.' + char.level, '#ffd97a', 24);
     systemChat('🎉 升級！現在是 Lv.' + char.level + '，獲得 3 點屬性點數。');
+    sfxLevelUp();
     sendJoin(true);
   }
   updateHud(); scheduleSave();
@@ -1248,6 +1532,7 @@ function handleWs(msg) {
       if (panelTab === 'party' && !$('panelModal').classList.contains('hidden')) renderPanel();
       break;
     case 'party_invite':
+      sfxInvite();
       showPartyInvite(msg);
       break;
     case 'monsters':
@@ -1282,6 +1567,7 @@ function handleWs(msg) {
         m.hurtDir = hx >= attackerX ? 1 : -1;
         m.hurtCrit = !!msg.crit;
       }
+      if (msg.playerId === playerId) sfxHit(!!msg.crit, aType === 'aoe');
       spawnImpact(hx, hy, msg.crit, aType === 'aoe' ? '#c9a8ff' : undefined);
       if (aType === 'aoe') spawnFx({ kind: 'ring', x: hx, y: hy, r: 95, dur: 420, color: '#c9a8ff' });
       break;
@@ -1365,6 +1651,8 @@ function normalizeItem(item) {
 }
 function onReward(exp, zeny, item, monsterName, partyShare) {
   if (!char) return;
+  if (!partyShare) sfxMonsterDie();
+  if (item) sfxItem(); else if (zeny > 0) sfxCoin();
   if (!partyShare) char.kills = (char.kills || 0) + 1;
   char.zeny += zeny;
   if (exp > 0) addFloater(char.x, char.y - 88, (partyShare ? '🤝 +' : '+') + exp + ' EXP', partyShare ? '#7be495' : '#ffe27a', 16);
@@ -1396,11 +1684,13 @@ function onDamage(amount, monsterName) {
   const reduced = Math.max(1, Math.round(amount * 100 / (100 + derived.def * 2.2)));
   char.hp -= reduced;
   myHurtAt = performance.now();
+  sfxHurt();
   addFloater(char.x + rand(-10, 10), char.y - 82, '-' + reduced, '#ff6b6b', 19);
   if (char.hp <= 0) {
     char.hp = 0;
     autoBattle = false; autoMoveSuppress = false; targetMonsterId = null; manualTargetId = null; moveTarget = null;
     $('autoBtn').classList.remove('on');
+    sfxDeath();
     toast('你被' + monsterName + '擊倒了…回到小鎮復活');
     systemChat('💀 你被' + monsterName + '擊倒，回到' + mapDef('town').name + '復活。');
     setTimeout(() => {
@@ -1409,6 +1699,7 @@ function onDamage(amount, monsterName) {
       targetMonsterId = null; manualTargetId = null; moveTarget = null; autoBattle = false; autoMoveSuppress = false;
       $('autoBtn').classList.remove('on');
       if (localMode) spawnLocalMonsters();
+      setMusicTheme('town');
       sendJoin(true); updateHud(); scheduleSave();
     }, 900);
   }
@@ -1438,7 +1729,8 @@ $('chatForm').addEventListener('submit', (ev) => {
   const text = input.value.trim();
   if (!text || !char) return;
   input.value = '';
-  if (chatChannel === 'party' && !party) { toast('你還沒有隊伍，先邀請朋友組隊吧！'); return; }
+  if (chatChannel === 'party' && !party) { toast('你還沒有隊伍，先邀請朋友組隊吧！'); sfxError(); return; }
+  sfxChat();
   if (!wsSend({ type: 'chat', text, channel: chatChannel })) {
     pushChat(char.name, text, chatChannel);
     systemChat('（目前離線，訊息只顯示在本地）');
@@ -1945,6 +2237,7 @@ function refreshHotbarCooldowns(now) {
 }
 function setAutoBattle(on) {
   autoBattle = !!on;
+  sfxToggle(autoBattle);
   $('autoBtn').classList.toggle('on', autoBattle);
   autoStandbyAt = 0;
   if (autoBattle) {
@@ -2003,19 +2296,20 @@ function usePotion(kind, manual) {
   if (!char || char.hp <= 0) return false;
   const now = Date.now();
   if (now - (lastPotionAtByKind[kind] || 0) < 800) return false;
-  if ((char.potions[kind] || 0) <= 0) { if (manual) toast('沒有這種藥水了，去商店買吧'); return false; }
+  if ((char.potions[kind] || 0) <= 0) { if (manual) { toast('沒有這種藥水了，去商店買吧'); sfxError(); } return false; }
   if (kind === 'blue') {
-    if (char.sp >= derived.maxSp) { if (manual) toast('SP 已滿'); return false; }
+    if (char.sp >= derived.maxSp) { if (manual) { toast('SP 已滿'); sfxError(); } return false; }
     char.sp = clamp(char.sp + derived.maxSp * 0.5, 0, derived.maxSp);
     addFloater(char.x, char.y - 88, '+SP', '#6db3ff', 16);
   } else {
-    if (char.hp >= derived.maxHp) { if (manual) toast('HP 已滿'); return false; }
+    if (char.hp >= derived.maxHp) { if (manual) { toast('HP 已滿'); sfxError(); } return false; }
     const pct = kind === 'orange' ? 0.6 : 0.3;
     const heal = Math.round(derived.maxHp * pct);
     char.hp = clamp(char.hp + heal, 0, derived.maxHp);
     addFloater(char.x, char.y - 88, '+' + heal, '#7be495', 18);
   }
   char.potions[kind]--;
+  sfxPotion();
   lastPotionAtByKind[kind] = now;
   updateHud(); buildHotbar(); scheduleSave(); sendMove();
   return true;
@@ -2029,29 +2323,29 @@ function skillCooldownMs(skill) {
 function castSkill(skill, manual) {
   if (!char || char.hp <= 0) return false;
   const now = Date.now();
-  if (now < (skillCooldowns[skill.id] || 0)) { if (manual) toast(skill.name + ' 冷卻中'); return false; }
-  if (char.sp < skill.sp) { if (manual) toast('SP 不足'); return false; }
-  if (isMoneySkill(skill) && char.zeny < (skill.zenyCost || 0)) { if (manual) toast('Zeny 不足，無法使用金錢攻擊'); return false; }
+  if (now < (skillCooldowns[skill.id] || 0)) { if (manual) { toast(skill.name + ' 冷卻中'); sfxError(); } return false; }
+  if (char.sp < skill.sp) { if (manual) { toast('SP 不足'); sfxError(); } return false; }
+  if (isMoneySkill(skill) && char.zeny < (skill.zenyCost || 0)) { if (manual) { toast('Zeny 不足，無法使用金錢攻擊'); sfxError(); } return false; }
   if (skill.type === 'heal') {
-    if (char.hp >= derived.maxHp * 0.98) { if (manual) toast('HP 已滿'); return false; }
+    if (char.hp >= derived.maxHp * 0.98) { if (manual) { toast('HP 已滿'); sfxError(); } return false; }
     const heal = Math.round(derived.maxHp * (char.job === 'acolyte' ? 0.45 : 0.22) + derived.matk * 1.2);
     char.hp = clamp(char.hp + heal, 0, derived.maxHp);
-    triggerMyAttack('heal');
+    triggerMyAttack('heal'); sfxSkill('heal');
     addFloater(char.x, char.y - 92, '💚 +' + heal, '#7be495', 20);
   } else if (skill.type === 'buff') {
     buffUntil = now + 30000;
-    triggerMyAttack('buff');
+    triggerMyAttack('buff'); sfxSkill('buff');
     calcDerived();
     addFloater(char.x, char.y - 92, '🌟 ' + skill.name + '!', '#ffe27a', 19);
     systemChat('🌟 施放' + skill.name + '，30 秒內攻擊與防禦提升 20%。');
     sendJoin(true);
   } else { /* attack / aoe */
     const target = currentTarget() || nearestMonster(derived.range + 160);
-    if (!target) { if (manual) toast('附近沒有目標，先點選一隻怪物'); return false; }
+    if (!target) { if (manual) { toast('附近沒有目標，先點選一隻怪物'); sfxError(); } return false; }
     targetMonsterId = target.id;
     const dist = Math.hypot(target.x - char.x, target.y - char.y);
     const range = skill.range || derived.range;
-    if (dist > range + 30) { if (manual) toast('距離太遠，走近一點'); if (!autoBattle) moveTarget = { x: target.x, y: target.y }; return false; }
+    if (dist > range + 30) { if (manual) { toast('距離太遠，走近一點'); sfxError(); } if (!autoBattle) moveTarget = { x: target.x, y: target.y }; return false; }
     doAttack(target, skill);
   }
   char.sp -= skill.sp;
@@ -2077,6 +2371,8 @@ function doAttack(target, skill) {
   facing = target.x >= char.x ? 1 : -1;
   const aType = skill ? (skill.type || 'attack') : 'normal';
   triggerMyAttack(aType);
+  sfxSwing(char.job, aType);
+  if (skill && (aType === 'attack' || aType === 'aoe')) sfxSkill(aType);
   spawnProjectile(char.x, char.y, target.x, target.y, char.job, aType);
   if (aType === 'aoe') spawnFx({ kind: 'ring', x: target.x, y: target.y, r: 95, dur: 430, color: '#c9a8ff' });
   if (!localMode && wsOpen) {
@@ -2095,6 +2391,7 @@ function doAttack(target, skill) {
   const victims = skill && skill.type === 'aoe'
     ? monsters.filter((m) => m.map === char.map && m.hp > 0 && Math.hypot(m.x - target.x, m.y - target.y) < 130)
     : [target];
+  sfxHit(crit, aType === 'aoe'); // 本地模式直接播命中（伺服器模式以 hit 廣播為準）
   victims.forEach((v) => {
     v.hp -= dmg; v.hurtAt = performance.now();
     v.hurtDir = v.x >= char.x ? 1 : -1; v.hurtCrit = crit;
@@ -2599,6 +2896,7 @@ function grantStoryReward(ch) {
     if (it && !it.potion) char.inventory.push(it);
   }
   gainExp(r.exp);
+  sfxFanfare();
   toast('📖 主線獎勵：' + storyRewardText(r));
   systemChat('📖 完成「' + ch.title + '」，獲得 ' + storyRewardText(r) + '。');
 }
@@ -2675,6 +2973,7 @@ const PANELS = [
 let whTab = 'personal';
 function openPanel(tab) {
   if (!char) return;
+  sfxPanel();
   panelTab = tab === 'more' ? 'settings' : tab;
   $('panelModal').classList.remove('hidden');
   renderPanel();
@@ -2682,7 +2981,7 @@ function openPanel(tab) {
 function closePanel() { $('panelModal').classList.add('hidden'); }
 $('panelClose').addEventListener('click', closePanel);
 $('panelModal').addEventListener('click', (ev) => { if (ev.target === $('panelModal')) closePanel(); });
-document.querySelectorAll('#sideMenu button').forEach((b) =>
+document.querySelectorAll('#sideMenu button[data-panel]').forEach((b) =>
   b.addEventListener('click', () => openPanel(b.dataset.panel)));
 
 function renderPanel() {
@@ -2693,7 +2992,7 @@ function renderPanel() {
   $('panelTabs').innerHTML = PANELS.map(([id, label]) =>
     '<button data-tab="' + id + '" class="' + (id === panelTab ? 'sel' : '') + '">' + label + '</button>').join('');
   $('panelTabs').querySelectorAll('[data-tab]').forEach((b) =>
-    b.addEventListener('click', () => { panelTab = b.dataset.tab; renderPanel(); }));
+    b.addEventListener('click', () => { panelTab = b.dataset.tab; sfxClick(); renderPanel(); }));
   const body = $('panelBody');
   const renderers = {
     character: panelCharacter, bag: panelBag, shop: panelShop, refine: panelRefine,
@@ -3017,7 +3316,13 @@ function panelParty() {
 
 function panelSettings() {
   const s = char.settings;
-  let html = '<h3 class="section-title">🧪 自動喝藥</h3>';
+  let html = '<h3 class="section-title">🔊 音效與音樂</h3>' +
+    '<div class="switch-row"><span>🔊 音效</span><input type="checkbox" id="setSfx"' + (soundSettings.sfx ? ' checked' : '') + '></div>' +
+    '<div class="switch-row"><span>🎵 背景音樂</span><input type="checkbox" id="setMusic"' + (soundSettings.music ? ' checked' : '') + '></div>' +
+    '<div class="switch-row"><span>音量 <b id="volLabel">' + Math.round(soundSettings.volume * 100) + '%</b></span></div>' +
+    '<input type="range" id="setVolume" min="0" max="100" step="5" value="' + Math.round(soundSettings.volume * 100) + '">' +
+    '<p class="muted">右側選單的 🔊 按鈕可快速全部靜音。音樂會依地圖變換風格。</p>';
+  html += '<h3 class="section-title">🧪 自動喝藥</h3>';
   html += '<div class="switch-row"><span>HP ≤ <b id="hpPctLabel">' + s.autoHpPct + '%</b> 自動喝紅水（沒紅水喝橙水）</span></div>' +
     '<input type="range" id="setHpPct" min="10" max="95" step="5" value="' + s.autoHpPct + '">';
   html += '<div class="switch-row"><span>自動喝藍水</span><input type="checkbox" id="setAutoBlue"' + (s.autoBlue !== false ? ' checked' : '') + '></div>' +
@@ -3057,6 +3362,8 @@ function travelTo(mapId) {
   char.x = WORLD().width / 2; char.y = WORLD().height / 2 + 120;
   targetMonsterId = null; manualTargetId = null; moveTarget = null; autoMoveSuppress = false; autoStandbyAt = 0;
   if (localMode) spawnLocalMonsters();
+  sfxTeleport();
+  setMusicTheme(themeKey(mapDef(mapId)));
   sendJoin(true); sendMove();
   closePanel(); updateHud(); scheduleSave();
   toast('傳送到' + mapDef(mapId).name);
@@ -3066,6 +3373,20 @@ function bindPanelEvents(body) {
   body.querySelectorAll('canvas[data-haircv]').forEach((cv) => {
     drawCharacter(cv.getContext('2d'), 24, 50, 0.62,
       { hairStyle: +cv.dataset.haircv, hairColor: char.hairColor, job: char.job });
+  });
+  const sfxToggleEl = body.querySelector('#setSfx');
+  if (sfxToggleEl) sfxToggleEl.addEventListener('change', () => {
+    soundSettings.sfx = sfxToggleEl.checked; applySoundSettings(); if (soundSettings.sfx) sfxClick();
+  });
+  const musicToggleEl = body.querySelector('#setMusic');
+  if (musicToggleEl) musicToggleEl.addEventListener('change', () => {
+    soundSettings.music = musicToggleEl.checked; applySoundSettings();
+  });
+  const volRange = body.querySelector('#setVolume');
+  if (volRange) volRange.addEventListener('input', () => {
+    soundSettings.volume = clamp(+volRange.value / 100, 0, 1);
+    $('volLabel').textContent = volRange.value + '%';
+    applySoundSettings();
   });
   const hpRange = body.querySelector('#setHpPct');
   if (hpRange) hpRange.addEventListener('input', () => {
@@ -3113,6 +3434,7 @@ function handleAction(d) {
       if (!confirm('確定要轉職成為「' + jobDef(d.job).name + '」嗎？轉職後 Job 等級會重置為 1。')) break;
       char.job = d.job; char.jobLevel = 1; char.jobExp = 0;
       calcDerived(); char.hp = derived.maxHp; char.sp = derived.maxSp;
+      sfxFanfare();
       toast('🎉 轉職成為' + jobName(char) + '！');
       systemChat('🎉 恭喜轉職成為' + jobName(char) + '！技能已加入快捷列。');
       buildHotbar(); sendJoin(true);
@@ -3122,6 +3444,7 @@ function handleAction(d) {
       if (!char.secondJob && char.jobLevel >= 20) {
         char.secondJob = true; calcDerived();
         char.hp = derived.maxHp; char.sp = derived.maxSp;
+        sfxFanfare();
         toast('✨ 二轉完成：' + jobName(char) + '！');
         systemChat('✨ 二轉完成，成為' + jobName(char) + '！');
         sendJoin(true);
@@ -3142,6 +3465,7 @@ function handleAction(d) {
       const it = findItem(d.uid);
       if (it && confirm('賣出「' + itemName(it) + '」換取 ' + fmt(sellPrice(it)) + ' Zeny？')) {
         char.zeny += sellPrice(it);
+        sfxCoin();
         char.inventory = char.inventory.filter((i) => i.uid !== d.uid);
       }
       break;
@@ -3151,6 +3475,7 @@ function handleAction(d) {
       const s = DATA.shop.find((x) => x.id === d.id);
       if (!s || char.zeny < s.price) break;
       char.zeny -= s.price;
+      sfxCoin();
       if (s.type === 'potion') {
         const kind = potionKind(s.id + s.name, s.healPct, s.spPct);
         char.potions[kind]++;
@@ -3169,10 +3494,12 @@ function handleAction(d) {
       const rate = Math.min(98, refineRate(it) + (char.job === 'merchant' ? 10 : 0));
       if (Math.random() * 100 < rate) {
         it.refine = (it.refine || 0) + 1;
+        sfxRefine(true);
         toast('🔨 精煉成功！' + itemName(it));
         systemChat('🔨 精煉成功：' + itemName(it));
       } else {
         it.refine = Math.max(0, (it.refine || 0) - 1);
+        sfxRefine(false);
         toast('💥 精煉失敗，降為 +' + it.refine);
         systemChat('💥 精煉失敗：' + itemName(it));
       }
@@ -3220,6 +3547,7 @@ function handleAction(d) {
       char.potions.orange += 1;
       char.quest = null;
       gainExp(r.exp);
+      sfxQuest();
       toast('🎁 委託獎勵：EXP +' + fmt(r.exp) + '、Zeny +' + fmt(r.zeny) + '、橙水 +1');
       break;
     }
@@ -3229,6 +3557,7 @@ function handleAction(d) {
       char.zeny += cp.step.zeny;
       char.chainStep++; char.chainCount = 0;
       gainExp(cp.step.exp);
+      sfxQuest();
       toast('🏆 完成' + cp.step.title + '！');
       systemChat('🏆 完成遠征任務：' + cp.step.title);
       break;
@@ -3287,6 +3616,25 @@ function handleAction(d) {
   }
   calcDerived(); updateHud(); scheduleSave();
   if (!$('panelModal').classList.contains('hidden')) renderPanel();
+}
+
+/* 通用按鈕點擊音（快捷列/自動/靜音有自己的音效，不重複） */
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest ? ev.target.closest('button') : null;
+  if (!b || b.id === 'muteBtn' || b.id === 'autoBtn' || b.classList.contains('hot')) return;
+  if (b.closest('#sideMenu') || b.closest('#panelTabs')) return; // 面板開啟/分頁已有音
+  sfxClick();
+});
+const muteBtnEl = $('muteBtn');
+if (muteBtnEl) {
+  muteBtnEl.innerHTML = (soundSettings.muted ? '🔇' : '🔊') + '<span>音效</span>';
+  muteBtnEl.addEventListener('click', () => {
+    soundSettings.muted = !soundSettings.muted;
+    ensureAudio();
+    applySoundSettings();
+    if (!soundSettings.muted) sfxClick();
+    toast(soundSettings.muted ? '🔇 已靜音' : '🔊 音效開啟');
+  });
 }
 
 /* ---------------- 啟動 ---------------- */
