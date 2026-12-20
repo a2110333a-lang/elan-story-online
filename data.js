@@ -29,7 +29,7 @@ const monsters = [
   { id: 'wild_rabbit', name: '野兔', map: 'plains', level: 5, hp: 90, atk: 12, def: 3, exp: 32, zeny: 20, aggressive: false, color: '#d9c7a7', size: 20, shape: 'beast', dropChance: 0.1, cardChance: 0.01, drop: { name: '兔毛外套', type: 'armor', atk: 0, def: 4 } },
   // 小蜜蜂：不會主動攻擊，只有被攻擊後才反擊攻擊者。
   { id: 'bee', name: '小蜜蜂', map: 'plains', level: 8, hp: 130, atk: 18, def: 4, exp: 55, zeny: 35, aggressive: false, color: '#f2c94c', size: 18, shape: 'insect', dropChance: 0.1, cardChance: 0.015, drop: { name: '蜂針短劍', type: 'weapon', atk: 9, def: 0 } },
-  { id: 'plains_wolf', name: '草原野狼', map: 'plains', level: 10, hp: 180, atk: 24, def: 6, exp: 80, zeny: 50, aggressive: true, color: '#8d99ae', size: 26, shape: 'beast', dropChance: 0.1, cardChance: 0.015, drop: { name: '狼牙項鍊', type: 'armor', atk: 2, def: 5 } },
+  { id: 'plains_wolf', name: '草原野狼', map: 'plains', level: 10, hp: 180, atk: 24, def: 6, exp: 80, zeny: 50, aggressive: false, color: '#8d99ae', size: 26, shape: 'beast', dropChance: 0.1, cardChance: 0.015, drop: { name: '狼牙項鍊', type: 'armor', atk: 2, def: 5 } },
 
   // ---- 迷霧森林 forest（Lv10-22）----
   { id: 'forest_sprite', name: '森之精靈', map: 'forest', level: 11, hp: 220, atk: 28, def: 8, exp: 110, zeny: 70, aggressive: false, color: '#95d5b2', size: 22, shape: 'humanoid', dropChance: 0.1, cardChance: 0.015, drop: { name: '精靈短杖', type: 'weapon', atk: 6, def: 0 } },

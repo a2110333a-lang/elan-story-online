@@ -30,7 +30,7 @@ const FALLBACK = {
   monsters: [
     { id: 'slime', name: '小史萊姆', map: 'plains', level: 2, hp: 45, atk: 6, def: 0, exp: 14, zeny: 12, aggressive: false, color: '#6fd86f', size: 22, shape: 'blob' },
     { id: 'bee', name: '小蜜蜂', map: 'plains', level: 8, hp: 90, atk: 14, def: 2, exp: 40, zeny: 30, aggressive: false, color: '#f2c53d', size: 20, shape: 'fly' },
-    { id: 'wolf', name: '野狼', map: 'forest', level: 14, hp: 220, atk: 26, def: 5, exp: 110, zeny: 80, aggressive: true, color: '#7a7f8a', size: 26, shape: 'beast' },
+    { id: 'wolf', name: '野狼', map: 'forest', level: 14, hp: 220, atk: 26, def: 5, exp: 110, zeny: 80, aggressive: false, color: '#7a7f8a', size: 26, shape: 'beast' },
     { id: 'treant', name: '樹精', map: 'forest', level: 18, hp: 380, atk: 30, def: 12, exp: 180, zeny: 130, aggressive: false, color: '#4d7a3a', size: 34, shape: 'plant' },
     { id: 'skeleton', name: '骷髏兵', map: 'ruins', level: 26, hp: 620, atk: 48, def: 14, exp: 340, zeny: 260, aggressive: true, color: '#e8e4d8', size: 28, shape: 'biped' },
     { id: 'gargoyle', name: '石像鬼', map: 'ruins', level: 33, hp: 1050, atk: 66, def: 26, exp: 620, zeny: 480, aggressive: true, color: '#6a6f7d', size: 34, shape: 'fly' },
