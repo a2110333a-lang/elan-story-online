@@ -161,25 +161,57 @@ function normalizeSave(s) {
   s.sharedWarehouse = Object.assign({ items: [], zeny: 0 }, s.sharedWarehouse || {});
   if (!Array.isArray(s.sharedWarehouse.items)) s.sharedWarehouse.items = [];
   s.version = 1;
+  s.savedAt = typeof s.savedAt === 'number' ? s.savedAt : 0;
   return s;
+}
+/* 存檔保險：本機備份 + 失敗重試 + 登入過期提示。
+   （舊版 putSave 不看回應狀態，token 失效/離線時靜默失敗，玩家以為有存檔其實沒有。） */
+let saveRetryTimer = null, saveFailNotifiedAt = 0;
+function backupSaveLocal() {
+  if (!save || !username) return;
+  try { localStorage.setItem('elan_save_backup_' + username, JSON.stringify(save)); } catch (e) { /* 忽略 */ }
 }
 function scheduleSave() {
   if (!save || !token) return;
   if (char) char.lastSeen = Date.now();
+  save.savedAt = Date.now();
+  backupSaveLocal();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(putSave, 800);
 }
 async function putSave() {
   if (!save || !token) return;
+  backupSaveLocal();
   try {
-    await fetch('/api/save', {
+    const res = await fetch('/api/save', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify({ save }), keepalive: true
     });
-  } catch (e) { /* 離線時下次變更再存 */ }
+    if (!res.ok) throw new Error('save http ' + res.status);
+    clearTimeout(saveRetryTimer); saveRetryTimer = null;
+  } catch (e) {
+    // 失敗自動重試，並提醒玩家（進度已備份在本機，不會直接消失）
+    if (Date.now() - saveFailNotifiedAt > 30000 && typeof toast === 'function') {
+      saveFailNotifiedAt = Date.now();
+      toast('⚠️ 存檔連線失敗，進度已備份在本機，會自動重試，請先不要關閉頁面');
+    }
+    clearTimeout(saveRetryTimer);
+    saveRetryTimer = setTimeout(putSave, 5000);
+  }
 }
-window.addEventListener('beforeunload', () => { if (char) { char.lastSeen = Date.now(); putSave(); } });
+function flushSave() {
+  if (!save || !token) return;
+  if (char) char.lastSeen = Date.now();
+  save.savedAt = Date.now();
+  backupSaveLocal();
+  putSave();
+}
+window.addEventListener('beforeunload', flushSave);
+window.addEventListener('pagehide', flushSave);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
+// 每 15 秒自動存檔一次，長時間掛機也不怕
+setInterval(() => { if (inGame && save && token) scheduleSave(); }, 15000);
 
 /* ---------------- 屬性推導 ---------------- */
 function equippedItem(slot) {
@@ -254,6 +286,16 @@ async function loadSave(onSlow) {
   if (status === 401) throw new Error('登入已過期，請重新登入');
   if (!ok) throw new Error((data && data.error) || '讀取存檔失敗');
   save = normalizeSave(data ? data.save : null);
+  try {
+    const raw = username && localStorage.getItem('elan_save_backup_' + username);
+    if (raw) {
+      const local = normalizeSave(JSON.parse(raw));
+      if ((local.savedAt || 0) > (save.savedAt || 0)) {
+        save = local;
+        setTimeout(() => { scheduleSave(); if (typeof toast === 'function') toast('💾 已還原本機備份的進度'); }, 500);
+      }
+    }
+  } catch (e) { /* 備份損壞就用伺服器存檔 */ }
 }
 
 /* ---------------- 紙娃娃繪製 ---------------- */
