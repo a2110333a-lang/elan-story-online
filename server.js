@@ -387,7 +387,7 @@ function serveStatic(req, res, url) {
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Content-Length': stat.size,
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+        'Cache-Control': 'no-cache', // 遊戲更新頻繁，前端檔案不快取，避免玩家用到舊版 JS
       });
       if (req.method === 'HEAD') return res.end();
       return fs.createReadStream(filePath).pipe(res);
