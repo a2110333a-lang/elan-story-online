@@ -209,10 +209,13 @@ async function putSave() {
   if (!save || !token || !saveLoaded) return;
   backupSaveLocal();
   try {
+    const bodyText = JSON.stringify({ save });
     const res = await fetch('/api/save', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-      body: JSON.stringify({ save }), keepalive: true
+      body: bodyText,
+      // keepalive 請求有 64KB 上限，存檔太大時改用一般請求避免直接失敗
+      keepalive: bodyText.length < 60000
     });
     if (res.status === 401) {
       // 登入失效時重試也沒用：進度留在本機備份，重新登入後 loadSave 會自動還原並同步。
@@ -223,11 +226,7 @@ async function putSave() {
     if (!res.ok) throw new Error('save http ' + res.status);
     clearTimeout(saveRetryTimer); saveRetryTimer = null;
   } catch (e) {
-    // 失敗自動重試，並提醒玩家（進度已備份在本機，不會直接消失）
-    if (Date.now() - saveFailNotifiedAt > 30000 && typeof toast === 'function') {
-      saveFailNotifiedAt = Date.now();
-      toast('⚠️ 存檔連線失敗，進度已備份在本機，會自動重試，請先不要關閉頁面');
-    }
+    // 失敗自動重試（進度已備份在本機，不跳提醒打擾玩家）
     clearTimeout(saveRetryTimer);
     saveRetryTimer = setTimeout(putSave, 5000);
   }
