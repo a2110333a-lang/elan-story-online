@@ -22,6 +22,8 @@ const data = require('./data');
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = __dirname; // 扁平版：前端檔案與 server.js 同層，方便網頁上傳
 const PUBLIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/bgm.mp3']);
+let BGM_BUFFER = null;
+try { BGM_BUFFER = Buffer.from(fs.readFileSync(path.join(PUBLIC_DIR, 'bgm.b64'), 'utf8'), 'base64'); } catch (e) { /* 無主題曲檔案時 /bgm.mp3 回 404 */ }
 const SAVE_MAX_BYTES = 512 * 1024;
 const BODY_MAX_BYTES = SAVE_MAX_BYTES + 64 * 1024;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -372,6 +374,31 @@ function serveStatic(req, res, url) {
   } catch {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('bad request');
+  }
+  if (pathname === '/bgm.mp3') {
+    if (!BGM_BUFFER) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('not found'); }
+    const total = BGM_BUFFER.length;
+    const range = req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+    if (range && (range[1] || range[2])) {
+      let start = range[1] ? parseInt(range[1], 10) : 0;
+      let end = range[2] ? parseInt(range[2], 10) : total - 1;
+      if (!range[1]) { start = Math.max(0, total - parseInt(range[2], 10)); end = total - 1; }
+      end = Math.min(end, total - 1);
+      if (start > end || start >= total) {
+        res.writeHead(416, { 'Content-Range': 'bytes */' + total }); return res.end();
+      }
+      res.writeHead(206, {
+        'Content-Type': 'audio/mpeg', 'Content-Length': end - start + 1,
+        'Content-Range': 'bytes ' + start + '-' + end + '/' + total,
+        'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400',
+      });
+      return res.end(req.method === 'HEAD' ? undefined : BGM_BUFFER.subarray(start, end + 1));
+    }
+    res.writeHead(200, {
+      'Content-Type': 'audio/mpeg', 'Content-Length': total,
+      'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400',
+    });
+    return res.end(req.method === 'HEAD' ? undefined : BGM_BUFFER);
   }
   if (pathname === '/') pathname = '/index.html';
   if (!PUBLIC_FILES.has(pathname)) pathname = '/index.html'; // 只公開前端三檔，其餘走 SPA fallback
