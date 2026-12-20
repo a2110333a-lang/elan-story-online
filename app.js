@@ -88,7 +88,13 @@ let bubbles = {};           // name -> {text,until}
 let floaters = [];          // 傷害飄字
 let moveTarget = null, targetMonsterId = null, keys = {};
 let autoBattle = false;
-let lastAttackAt = 0, lastPotionAt = 0, lastMoveSentAt = 0, lastJoinSentAt = 0;
+let lastAttackAt = 0, lastMoveSentAt = 0, lastJoinSentAt = 0;
+let lastPotionAtByKind = {};   // 紅/橙/藍各自 800ms 間隔，互不擋
+let manualTargetId = null;     // 玩家手動點選的目標（自動戰鬥不因指定清單而丟棄）
+let autoMoveSuppress = false;  // 自動中手動點地面移動：到達前暫停選怪
+let autoStandbyAt = 0;         // 無目標待命提醒節流
+let lastSkillCastAt = 0;       // 自動技能全域間隔，避免同幀連放
+let wasMoving = false;
 let skillCooldowns = {};    // skillId -> readyAt timestamp
 let buffUntil = 0;
 let facing = 1, walkPhase = 0, moving = false;
@@ -638,7 +644,7 @@ function startGame(slot) {
   calcDerived();
   if (char.hp <= 0) char.hp = derived.maxHp;
   if (char.sp < 0) char.sp = derived.maxSp;
-  targetMonsterId = null; moveTarget = null; autoBattle = false;
+  targetMonsterId = null; manualTargetId = null; moveTarget = null; autoBattle = false; autoMoveSuppress = false;
   $('autoBtn').classList.remove('on');
   showScreen('gameScreen');
   buildHotbar(); updateHud(); renderChat();
@@ -782,22 +788,51 @@ function sendJoin(force) {
       hairStyle: char.hairStyle, hairColor: char.hairColor,
       map: char.map, x: Math.round(char.x), y: Math.round(char.y),
       hp: Math.round(char.hp), maxHp: derived.maxHp,
-      atk: Math.max(derived.atk, Math.round(derived.matk * 0.9)), matk: derived.matk, def: derived.def
+      atk: Math.max(derived.atk, Math.round(derived.matk * 0.9)), matk: derived.matk, def: derived.def, range: derived.range
     }
   });
 }
-function sendMove() {
+function sendMove(force) {
   const now = Date.now();
-  if (now - lastMoveSentAt < 120) return;
+  if (!force && now - lastMoveSentAt < 120) return;
   lastMoveSentAt = now;
   wsSend({ type: 'move', x: Math.round(char.x), y: Math.round(char.y), map: char.map, hp: Math.round(char.hp), maxHp: derived.maxHp });
+}
+/* 合併伺服器怪物快照：保留既有物件做位置插值（快照每 250ms 跳一步，
+   直接換陣列會讓怪物瞬移、追怪抖動）；切換本地/伺服器清單時，
+   目標遺失則改鎖同種類最近的一隻，不讓自動戰鬥突然亂跑。 */
+function mergeMonsters(list) {
+  const oldTarget = monsters.find((m) => m.id === targetMonsterId) || null;
+  const byId = new Map(monsters.map((m) => [m.id, m]));
+  monsters = (list || []).map((nm) => {
+    const old = byId.get(nm.id);
+    if (old) {
+      old.defId = nm.defId; old.map = nm.map; old.hp = nm.hp; old.maxHp = nm.maxHp;
+      old.tx = nm.x; old.ty = nm.y;
+      if (Math.hypot(nm.x - old.x, nm.y - old.y) > 280) { old.x = nm.x; old.y = nm.y; } // 重生/傳送才瞬移
+      return old;
+    }
+    return Object.assign({}, nm, { tx: nm.x, ty: nm.y });
+  });
+  if (targetMonsterId && !monsters.some((m) => m.id === targetMonsterId && m.hp > 0)) {
+    let next = null;
+    if (oldTarget && char) {
+      let bestD = Infinity;
+      monsters.filter((m) => m.defId === oldTarget.defId && m.map === char.map && m.hp > 0).forEach((m) => {
+        const d = Math.hypot(m.x - char.x, m.y - char.y);
+        if (d < bestD) { bestD = d; next = m; }
+      });
+    }
+    targetMonsterId = next ? next.id : null;
+    if (manualTargetId && manualTargetId !== targetMonsterId) manualTargetId = targetMonsterId;
+  }
 }
 function handleWs(msg) {
   switch (msg.type) {
     case 'welcome':
       playerId = msg.playerId;
       players = (msg.players || []).filter((p) => p.id !== playerId);
-      if (Array.isArray(msg.monsters)) { monsters = msg.monsters; localMode = false; }
+      if (Array.isArray(msg.monsters)) { mergeMonsters(msg.monsters); localMode = false; }
       if (Array.isArray(msg.chat)) {
         chatLog = msg.chat.map((c) => ({ from: c.from, text: c.text, at: c.at }));
         renderChat();
@@ -809,7 +844,7 @@ function handleWs(msg) {
       if (panelTab === 'online' && !$('panelModal').classList.contains('hidden')) renderPanel();
       break;
     case 'monsters':
-      monsters = msg.monsters || [];
+      mergeMonsters(msg.monsters || []);
       localMode = false;
       break;
     case 'chat':
@@ -822,7 +857,7 @@ function handleWs(msg) {
       const hy = typeof msg.y === 'number' ? msg.y : (m ? m.y : char.y);
       addFloater(hx + rand(-14, 14), hy - 55, String(msg.damage) + (msg.crit ? '!' : ''),
         msg.crit ? '#ffcf3d' : (msg.playerId === playerId ? '#ffffff' : '#cfe2ff'), msg.crit ? 26 : 19);
-      if (m) m.hurtAt = Date.now();
+      if (m) m.hurtAt = performance.now(); // 與 drawWorld 的 rAF 時鐘一致
       break;
     }
     case 'reward': onReward(msg.exp || 0, msg.zeny || 0, msg.item || null, msg.monsterName || '');
@@ -839,17 +874,18 @@ function handleWs(msg) {
 function spawnLocalMonsters() {
   if (!char) return;
   const defs = DATA.monsters.filter((d) => d.map === char.map);
-  monsters = [];
+  const list = [];
   defs.forEach((d) => {
     const n = d.boss ? 1 : d.elite ? 2 : 6;
     for (let i = 0; i < n; i++) {
-      monsters.push({
+      list.push({
         id: 'local_' + d.id + '_' + i, defId: d.id, map: d.map,
         x: rand(90, WORLD().width - 90), y: rand(90, WORLD().height - 90),
         hp: d.hp, maxHp: d.hp, wanderAt: 0, tx: 0, ty: 0, atkAt: 0
       });
     }
   });
+  mergeMonsters(list);
 }
 function tickLocalMonsters(now, dt) {
   if (!localMode || !char) return;
@@ -870,6 +906,7 @@ function tickLocalMonsters(now, dt) {
       m.atkAt = now;
       onDamage(Math.max(1, Math.round(def.atk * rand(0.8, 1.2))), def.name);
     }
+    m.tx = m.x; m.ty = m.y;
   });
 }
 
@@ -934,12 +971,14 @@ function onDamage(amount, monsterName) {
   addFloater(char.x + rand(-10, 10), char.y - 82, '-' + reduced, '#ff6b6b', 19);
   if (char.hp <= 0) {
     char.hp = 0;
+    autoBattle = false; autoMoveSuppress = false; targetMonsterId = null; manualTargetId = null; moveTarget = null;
+    $('autoBtn').classList.remove('on');
     toast('你被' + monsterName + '擊倒了…回到小鎮復活');
     systemChat('💀 你被' + monsterName + '擊倒，回到' + mapDef('town').name + '復活。');
     setTimeout(() => {
       char.map = 'town'; char.x = 800; char.y = 650;
       calcDerived(); char.hp = derived.maxHp; char.sp = derived.maxSp;
-      targetMonsterId = null; moveTarget = null; autoBattle = false;
+      targetMonsterId = null; manualTargetId = null; moveTarget = null; autoBattle = false; autoMoveSuppress = false;
       $('autoBtn').classList.remove('on');
       if (localMode) spawnLocalMonsters();
       sendJoin(true); updateHud(); scheduleSave();
@@ -1314,12 +1353,22 @@ function refreshHotbarCooldowns(now) {
     } else if (cd) cd.remove();
   });
 }
-$('autoBtn').addEventListener('click', () => {
-  autoBattle = !autoBattle;
+function setAutoBattle(on) {
+  autoBattle = !!on;
   $('autoBtn').classList.toggle('on', autoBattle);
-  toast(autoBattle ? '🤖 自動戰鬥開啟' : '自動戰鬥關閉');
-  if (!autoBattle) targetMonsterId = null;
-});
+  autoStandbyAt = 0;
+  if (autoBattle) {
+    moveTarget = null; autoMoveSuppress = false;
+    const wanted = (char && char.settings.targetMonsters) || [];
+    const names = wanted.map((id) => { const d = monsterDef(id); return d ? d.name : id; });
+    toast(names.length ? '🤖 自動戰鬥開啟：只打「' + names.join('、') + '」' : '🤖 自動戰鬥開啟');
+  } else {
+    targetMonsterId = null; manualTargetId = null; autoMoveSuppress = false;
+    toast('自動戰鬥關閉');
+  }
+  updateHud();
+}
+$('autoBtn').addEventListener('click', () => setAutoBattle(!autoBattle));
 
 /* ---------------- 輸入：點擊移動 / 點怪攻擊 ---------------- */
 function screenToWorld(clientX, clientY) {
@@ -1341,11 +1390,13 @@ canvas.addEventListener('pointerdown', (ev) => {
   });
   if (best) {
     targetMonsterId = best.id;
-    moveTarget = null;
+    manualTargetId = best.id;
+    moveTarget = null; autoMoveSuppress = false;
     updateHud();
   } else {
-    targetMonsterId = null;
+    targetMonsterId = null; manualTargetId = null;
     moveTarget = { x: clamp(w.x, 30, WORLD().width - 30), y: clamp(w.y, 30, WORLD().height - 30) };
+    if (autoBattle) autoMoveSuppress = true; // 先走到點的位置，到達後自動戰鬥再接手選怪
     updateHud();
   }
 });
@@ -1353,7 +1404,7 @@ window.addEventListener('keydown', (ev) => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement && document.activeElement.tagName || '')) return;
   keys[ev.key.toLowerCase()] = true;
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(ev.key.toLowerCase())) ev.preventDefault();
-  if (ev.key === ' ') { autoBattle = !autoBattle; $('autoBtn').classList.toggle('on', autoBattle); }
+  if (ev.key === ' ') setAutoBattle(!autoBattle);
 });
 window.addEventListener('keyup', (ev) => { keys[ev.key.toLowerCase()] = false; });
 
@@ -1361,7 +1412,7 @@ window.addEventListener('keyup', (ev) => { keys[ev.key.toLowerCase()] = false; }
 function usePotion(kind, manual) {
   if (!char || char.hp <= 0) return false;
   const now = Date.now();
-  if (now - lastPotionAt < 800) return false;
+  if (now - (lastPotionAtByKind[kind] || 0) < 800) return false;
   if ((char.potions[kind] || 0) <= 0) { if (manual) toast('沒有這種藥水了，去商店買吧'); return false; }
   if (kind === 'blue') {
     if (char.sp >= derived.maxSp) { if (manual) toast('SP 已滿'); return false; }
@@ -1375,9 +1426,15 @@ function usePotion(kind, manual) {
     addFloater(char.x, char.y - 88, '+' + heal, '#7be495', 18);
   }
   char.potions[kind]--;
-  lastPotionAt = now;
+  lastPotionAtByKind[kind] = now;
   updateHud(); buildHotbar(); scheduleSave(); sendMove();
   return true;
+}
+/* 伺服器資料 cooldown 單位是毫秒，容錯預設資料是秒；統一換算成毫秒。
+   （舊版一律 *1000，伺服器技能放一次要冷卻 25 分鐘，自動技能等於沒用。） */
+function skillCooldownMs(skill) {
+  const cd = skill.cooldown || 3;
+  return cd > 100 ? cd : cd * 1000;
 }
 function castSkill(skill, manual) {
   if (!char || char.hp <= 0) return false;
@@ -1402,12 +1459,12 @@ function castSkill(skill, manual) {
     targetMonsterId = target.id;
     const dist = Math.hypot(target.x - char.x, target.y - char.y);
     const range = skill.range || derived.range;
-    if (dist > range + 30) { if (manual) toast('距離太遠，走近一點'); moveTarget = { x: target.x, y: target.y }; return false; }
+    if (dist > range + 30) { if (manual) toast('距離太遠，走近一點'); if (!autoBattle) moveTarget = { x: target.x, y: target.y }; return false; }
     doAttack(target, skill);
   }
   char.sp -= skill.sp;
   if (isMoneySkill(skill)) char.zeny -= (skill.zenyCost || 0);
-  skillCooldowns[skill.id] = now + (skill.cooldown || 3) * 1000;
+  skillCooldowns[skill.id] = now + skillCooldownMs(skill);
   updateHud(); scheduleSave();
   return true;
 }
@@ -1427,6 +1484,7 @@ function doAttack(target, skill) {
   lastAttackAt = now;
   facing = target.x >= char.x ? 1 : -1;
   if (!localMode && wsOpen) {
+    sendMove(true); // 先同步最新位置，伺服器距離判定才不會用到舊座標
     wsSend({ type: 'attack', monsterId: target.id, skillId: skill ? skill.id : undefined });
     return;
   }
@@ -1442,7 +1500,7 @@ function doAttack(target, skill) {
     ? monsters.filter((m) => m.map === char.map && m.hp > 0 && Math.hypot(m.x - target.x, m.y - target.y) < 130)
     : [target];
   victims.forEach((v) => {
-    v.hp -= dmg; v.hurtAt = now;
+    v.hp -= dmg; v.hurtAt = performance.now();
     addFloater(v.x + rand(-12, 12), v.y - 58, String(dmg) + (crit ? '!' : ''), crit ? '#ffcf3d' : '#ffffff', crit ? 26 : 19);
     if (v.hp <= 0) {
       const vd = monsterDef(v.defId) || def;
@@ -1466,19 +1524,35 @@ function doAttack(target, skill) {
 }
 
 /* ---------------- 自動戰鬥 / 自動藥水技能 ---------------- */
+/* 未指定獵物時的安全上限：避開 MVP/精英，等級不超過玩家 +4。
+   指定獵物則嚴格只打清單內的種類（可指定 MVP/精英/高等級）。 */
+function autoTargetValid(m) {
+  if (!m || m.hp <= 0 || m.map !== char.map) return false;
+  if (manualTargetId === m.id) return true; // 玩家手動點選的目標優先
+  const def = monsterDef(m.defId);
+  if (!def) return false;
+  const wanted = char.settings.targetMonsters || [];
+  if (wanted.length) return wanted.includes(m.defId);
+  if (def.boss || def.elite) return false;
+  if (def.level > char.level + 4) return false;
+  return true;
+}
 function autoPickTarget() {
   const wanted = char.settings.targetMonsters || [];
-  let best = null, bestD = Infinity;
-  monsters.filter((m) => m.map === char.map && m.hp > 0).forEach((m) => {
+  let best = null, bestScore = Infinity;
+  monsters.forEach((m) => {
+    if (!autoTargetValid(m)) return;
     const def = monsterDef(m.defId);
-    if (!def) return;
-    if (wanted.length && !wanted.includes(m.defId)) return;
-    if (!wanted.length) {
-      if (def.boss) return;                              // 未指定不打 MVP
-      if (def.level > char.level + 6) return;            // 避開過高等級
-    }
     const d = Math.hypot(m.x - char.x, m.y - char.y);
-    if (d < bestD) { bestD = d; best = m; }
+    // 評分選怪（越低越好）：距離為主，等級差懲罰，避免跑去打過高等級怪；
+    // 等級太低經驗差也略扣分；殘血的怪優先收尾。
+    let score = d + (m.hp / Math.max(1, m.maxHp)) * 30;
+    if (!wanted.length) {
+      const diff = def.level - char.level;
+      if (diff > 0) score += diff * 160;
+      else if (diff < -6) score += (-diff - 6) * 30;
+    }
+    if (score < bestScore) { bestScore = score; best = m; }
   });
   return best;
 }
@@ -1488,10 +1562,11 @@ function autoSkillEnabled(skill) {
   return !isMoneySkill(skill); // 金錢攻擊預設關
 }
 function tickAuto(now) {
-  if (!char || char.hp <= 0) return;
-  // 自動喝藥
+  if (!char || char.hp <= 0 || !autoBattle) return;
+  if (themeKey(mapDef(char.map)) === 'town') return; // 小鎮安全區不喝藥、不放技能
   const hpPct = char.hp / derived.maxHp * 100;
   const spPct = char.sp / derived.maxSp * 100;
+  // 自動喝藥（僅自動戰鬥中、野外）：紅水優先，沒紅水才喝橙水；藍水獨立間隔
   if (hpPct <= (char.settings.autoHpPct != null ? char.settings.autoHpPct : 80)) {
     if (char.potions.red > 0) usePotion('red');
     else if (char.potions.orange > 0) usePotion('orange');
@@ -1499,28 +1574,39 @@ function tickAuto(now) {
   if (char.settings.autoBlue !== false && spPct <= (char.settings.autoSpPct != null ? char.settings.autoSpPct : 30)) {
     usePotion('blue');
   }
-  if (!autoBattle) return;
-  // 自動技能
-  mySkills().forEach((s) => {
-    if (!autoSkillEnabled(s)) return;
-    if (now < (skillCooldowns[s.id] || 0)) return;
-    if (s.type === 'heal') {
-      if (hpPct <= 60 && char.sp >= s.sp) castSkill(s);
-    } else if (s.type === 'buff') {
-      if (now >= buffUntil && char.sp > derived.maxSp * 0.2 + s.sp) castSkill(s);
-    } else {
-      const t = currentTarget();
-      if (t && Math.hypot(t.x - char.x, t.y - char.y) <= (s.range || derived.range) + 20
-        && char.sp - s.sp >= derived.maxSp * 0.2) castSkill(s);
+  // 自動技能：一次只放一個（治療 > 增益 > 攻擊），全域間隔 700ms，
+  // 不與普攻同幀爆發；增益只在交戰中補，範圍技等怪聚集才放。
+  if (now - lastSkillCastAt < 700) return;
+  const target = currentTarget();
+  const order = { heal: 0, buff: 1, attack: 2, aoe: 3 };
+  const skills = mySkills()
+    .filter((sk) => autoSkillEnabled(sk) && now >= (skillCooldowns[sk.id] || 0))
+    .sort((a, b) => (order[a.type] != null ? order[a.type] : 2) - (order[b.type] != null ? order[b.type] : 2));
+  for (const sk of skills) {
+    let ok = false;
+    if (sk.type === 'heal') {
+      ok = hpPct <= 60 && char.sp >= sk.sp;
+    } else if (sk.type === 'buff') {
+      ok = !!target && now >= buffUntil && char.sp > derived.maxSp * 0.2 + sk.sp;
+    } else if (target && now - lastAttackAt >= 300
+      && Math.hypot(target.x - char.x, target.y - char.y) <= (sk.range || derived.range)
+      && char.sp - sk.sp >= derived.maxSp * 0.2) {
+      if (sk.type === 'aoe') {
+        const near = monsters.filter((m) => m.map === char.map && m.hp > 0
+          && Math.hypot(m.x - target.x, m.y - target.y) < 140).length;
+        ok = near >= 3;
+      } else ok = true;
     }
-  });
+    if (ok && castSkill(sk)) { lastSkillCastAt = now; return; }
+  }
 }
 
 /* ---------------- 主迴圈 ---------------- */
-function gameTick(now) {
+function gameTick(frameNow) {
   requestAnimationFrame(gameTick);
-  const dt = Math.min((now - lastFrame) / 1000, 0.05);
-  lastFrame = now;
+  const dt = clamp((frameNow - lastFrame) / 1000, 0, 0.05);
+  lastFrame = frameNow;
+  const now = Date.now(); // 戰鬥邏輯時鐘（與 lastAttackAt/技能冷卻一致）
   if (!inGame || !char || !derived) return;
   const speed = 215;
   let vx = 0, vy = 0;
@@ -1528,18 +1614,46 @@ function gameTick(now) {
   if (keys['d'] || keys['arrowright']) vx += 1;
   if (keys['w'] || keys['arrowup']) vy -= 1;
   if (keys['s'] || keys['arrowdown']) vy += 1;
-  if (vx || vy) { moveTarget = null; if (!autoBattle) targetMonsterId = targetMonsterId; }
-  // 自動戰鬥選目標
-  if (autoBattle && !currentTarget()) {
+  if (vx || vy) { moveTarget = null; autoMoveSuppress = false; }
+  // 伺服器怪物位置插值：平滑追向快照座標，避免 250ms 一跳造成追怪抖動
+  if (!localMode) {
+    const k = 1 - Math.exp(-dt * 10);
+    monsters.forEach((m) => {
+      if (typeof m.tx !== 'number') return;
+      m.x += (m.tx - m.x) * k;
+      m.y += (m.ty - m.y) * k;
+      if (Math.hypot(m.tx - m.x, m.ty - m.y) < 1) { m.x = m.tx; m.y = m.ty; }
+    });
+  }
+  // 目前目標若不符合自動戰鬥條件（改了指定清單等）就放棄重選
+  if (autoBattle && targetMonsterId) {
+    const cur = currentTarget();
+    if (cur && !autoTargetValid(cur)) { targetMonsterId = null; manualTargetId = null; }
+  }
+  // 自動戰鬥選目標（手動點地面移動期間暫停，到達後再接手）
+  if (autoBattle && char.hp > 0 && !autoMoveSuppress && !currentTarget()) {
     const t = autoPickTarget();
-    if (t) { targetMonsterId = t.id; updateHud(); }
+    if (t) { targetMonsterId = t.id; autoStandbyAt = 0; updateHud(); }
+    else if (now - autoStandbyAt > 15000) {
+      autoStandbyAt = now;
+      const wanted = char.settings.targetMonsters || [];
+      if (themeKey(mapDef(char.map)) === 'town') systemChat('🤖 自動戰鬥待命：小鎮沒有怪物，傳送到野外地圖就會開始打怪。');
+      else if (wanted.length) {
+        const names = wanted.map((id) => { const d = monsterDef(id); return d ? d.name : id; }).join('、');
+        systemChat('🤖 自動戰鬥待命：目前地圖沒有指定怪物「' + names + '」，不會改打其他怪。');
+      } else systemChat('🤖 自動戰鬥待命：附近沒有適合的怪物（避開 MVP/精英與等級過高者）。');
+    }
   }
   const target = currentTarget();
+  let moveStep = speed * dt;
   if (target && char.hp > 0 && !vx && !vy) {
     const dx = target.x - char.x, dy = target.y - char.y;
     const dist = Math.hypot(dx, dy);
+    const stopDist = derived.range * 0.85;
     if (dist > derived.range) {
+      // 追怪：步長不超過到停步點的距離，不走過頭、不在射程邊界來回抖
       vx = dx / dist; vy = dy / dist;
+      moveStep = Math.min(moveStep, dist - stopDist);
     } else {
       facing = dx >= 0 ? 1 : -1;
       if (now - lastAttackAt >= derived.atkInterval) doAttack(target, null);
@@ -1547,18 +1661,21 @@ function gameTick(now) {
   } else if (moveTarget && !vx && !vy) {
     const dx = moveTarget.x - char.x, dy = moveTarget.y - char.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 8) moveTarget = null;
-    else { vx = dx / dist; vy = dy / dist; }
+    if (dist < 10) { moveTarget = null; autoMoveSuppress = false; }
+    else { vx = dx / dist; vy = dy / dist; moveStep = Math.min(moveStep, dist); }
   }
   moving = !!(vx || vy) && char.hp > 0;
   if (moving) {
     const len = Math.hypot(vx, vy) || 1;
-    char.x = clamp(char.x + vx / len * speed * dt, 26, WORLD().width - 26);
-    char.y = clamp(char.y + vy / len * speed * dt, 40, WORLD().height - 16);
+    char.x = clamp(char.x + vx / len * moveStep, 26, WORLD().width - 26);
+    char.y = clamp(char.y + vy / len * moveStep, 40, WORLD().height - 16);
     if (vx) facing = vx > 0 ? 1 : -1;
     walkPhase += dt * 11;
     sendMove();
+  } else if (wasMoving) {
+    sendMove(true); // 停下時同步最終位置，伺服器判定不落後
   }
+  wasMoving = moving;
   tickLocalMonsters(now, dt);
   tickAuto(now);
   // 每秒：SP/HP 微回復、lastSeen、HUD
@@ -1573,7 +1690,7 @@ function gameTick(now) {
     if (moving) scheduleSave();
   }
   refreshHotbarCooldowns(now);
-  drawWorld(now);
+  drawWorld(frameNow); // 繪製動畫/飄字用 rAF 時鐘
 }
 requestAnimationFrame(gameTick);
 
@@ -1893,7 +2010,7 @@ function panelSettings() {
   html += '<div class="switch-row"><span>自動喝藍水</span><input type="checkbox" id="setAutoBlue"' + (s.autoBlue !== false ? ' checked' : '') + '></div>' +
     '<div class="switch-row"><span>SP ≤ <b id="spPctLabel">' + s.autoSpPct + '%</b> 自動喝藍水</span></div>' +
     '<input type="range" id="setSpPct" min="5" max="90" step="5" value="' + s.autoSpPct + '">';
-  html += '<h3 class="section-title">🎯 自動戰鬥指定怪物（不勾 = 全部，避開 MVP 與過高等級）</h3>';
+  html += '<h3 class="section-title">🎯 自動戰鬥指定怪物（不勾 = 全部，避開 MVP/精英與等級高於你 +4 的怪）</h3>';
   DATA.maps.forEach((m) => {
     const mobs = DATA.monsters.filter((d) => d.map === m.id);
     if (!mobs.length) return;
@@ -1912,7 +2029,7 @@ function panelSettings() {
       ' <span class="muted">SP ' + sk.sp + (isMoneySkill(sk) ? '・消耗 Zeny，預設關' : '') + '</span></span>' +
       '<input type="checkbox" data-auto-skill="' + esc(sk.id) + '"' + (autoSkillEnabled(sk) ? ' checked' : '') + '></div>';
   });
-  html += '<p class="muted">自動施放規則：治療技 HP≤60% 時放、攻擊技交戰中放、保留 20% SP。</p>';
+  html += '<p class="muted">自動施放規則：治療技 HP≤60% 時放、增益交戰中補、範圍技怪聚集才放、保留 20% SP。自動喝藥只在自動戰鬥的野外觸發。</p>';
   html += '<h3 class="section-title">帳號</h3><div class="row">' +
     '<button class="btn" data-action="to-select">切換角色</button>' +
     '<button class="btn" data-action="logout">登出</button></div>' +
@@ -1925,7 +2042,7 @@ function travelTo(mapId) {
   if (!mapDef(mapId) || mapId === char.map) { closePanel(); return; }
   char.map = mapId;
   char.x = WORLD().width / 2; char.y = WORLD().height / 2 + 120;
-  targetMonsterId = null; moveTarget = null;
+  targetMonsterId = null; manualTargetId = null; moveTarget = null; autoMoveSuppress = false; autoStandbyAt = 0;
   if (localMode) spawnLocalMonsters();
   sendJoin(true); sendMove();
   closePanel(); updateHud(); scheduleSave();
@@ -2130,7 +2247,7 @@ function handleAction(d) {
       break;
     }
     case 'to-select':
-      closePanel(); closeWs(); autoBattle = false;
+      closePanel(); closeWs(); autoBattle = false; targetMonsterId = null; manualTargetId = null; autoMoveSuppress = false;
       char.lastSeen = Date.now(); scheduleSave();
       showScreen('selectScreen'); renderSlots();
       return;

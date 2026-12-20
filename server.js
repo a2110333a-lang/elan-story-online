@@ -26,7 +26,8 @@ const SAVE_MAX_BYTES = 512 * 1024;
 const BODY_MAX_BYTES = SAVE_MAX_BYTES + 64 * 1024;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CHAT_HISTORY_MAX = 50;
-const BASE_ATTACK_RANGE = 420;
+const ATTACK_RANGE_TOLERANCE = 70; // 快照/位置同步延遲容忍，避免貼身攻擊被誤判太遠
+const MIN_ATTACK_INTERVAL_MS = 300; // 普攻最小間隔（前端攻速下限 380ms）
 
 let sessionSecret = process.env.SESSION_SECRET;
 if (!sessionSecret) {
@@ -466,6 +467,8 @@ for (const def of data.monsters) {
       lastAttackAt: 0,
       targetPlayerId: null, // 被攻擊後反擊的對象（小蜜蜂等非主動怪靠這個）
       contributions: new Map(), // playerId -> { damage, ws, name }
+      homeX: pos.x,
+      homeY: pos.y,
       wanderX: pos.x,
       wanderY: pos.y,
       nextWanderAt: 0,
@@ -478,9 +481,9 @@ const players = new Map(); // ws -> player
 let nextPlayerId = 1;
 const chatHistory = []; // { from, text, at }，保留最近 50 則
 
-function monsterSnapshot() {
+function monsterSnapshot(mapId) {
   return monsters
-    .filter((m) => m.alive)
+    .filter((m) => m.alive && (!mapId || m.map === mapId))
     .map((m) => ({ id: m.id, defId: m.defId, map: m.map, x: Math.round(m.x), y: Math.round(m.y), hp: m.hp, maxHp: m.maxHp }));
 }
 
@@ -522,7 +525,11 @@ function broadcastPresence() {
 }
 
 function broadcastMonsters() {
-  broadcast({ type: 'monsters', monsters: monsterSnapshot() });
+  // 只送玩家所在的地圖：流量大減，才能把廣播間隔縮到 250ms 讓追怪更平滑
+  for (const [ws, player] of players) {
+    if (!player.joined || ws.readyState !== WebSocket.OPEN) continue;
+    send(ws, { type: 'monsters', monsters: monsterSnapshot(player.map) });
+  }
 }
 
 let presenceTimer = null;
@@ -555,6 +562,7 @@ function sanitizeCharacter(character, fallbackName) {
     y: clampNumber(c.y, 0, data.world.height, data.world.height / 2),
     hp: clampNumber(c.hp, 0, maxHp, maxHp),
     maxHp,
+    range: clampNumber(c.range, 60, 320, 90),
     atk: clampNumber(c.atk, 0, 100000, 10),
     matk: clampNumber(c.matk, 0, 100000, 0),
     def: clampNumber(c.def, 0, 100000, 0),
@@ -617,9 +625,16 @@ function handleAttack(ws, player, msg) {
   if (msg.skillId && !skill) return;
   if (skill && (skill.type === 'heal' || skill.type === 'buff')) return;
 
-  const range = Math.max(BASE_ATTACK_RANGE, skill ? skill.range || 0 : 0);
+  const now = Date.now();
+  if (skill) {
+    const cdMs = skill.cooldown > 100 ? skill.cooldown : (skill.cooldown || 3) * 1000;
+    if (now - (player.skillLastAt[skill.id] || 0) < cdMs) return;
+  } else if (now - player.lastAttackAt < MIN_ATTACK_INTERVAL_MS) return;
+  const range = Math.max(player.range || 90, skill ? skill.range || 0 : 0) + ATTACK_RANGE_TOLERANCE;
   const dist = Math.hypot(monster.x - player.x, monster.y - player.y);
   if (dist > range) return;
+  player.lastAttackAt = now;
+  if (skill) player.skillLastAt[skill.id] = now;
 
   const baseStat = skill && skill.magic ? player.matk || player.atk : player.atk || 10;
   const multiplier = skill ? skill.multiplier || 1 : 1;
@@ -689,6 +704,9 @@ wss.on('connection', (ws, req) => {
     y: data.world.height / 2,
     hp: 100,
     maxHp: 100,
+    range: 90,
+    lastAttackAt: 0,
+    skillLastAt: {},
     atk: 10,
     matk: 0,
     def: 0,
@@ -717,7 +735,7 @@ wss.on('connection', (ws, req) => {
           type: 'welcome',
           playerId: player.id,
           players: presenceList(),
-          monsters: monsterSnapshot(),
+          monsters: monsterSnapshot(player.map),
           chat: chatHistory.slice(-CHAT_HISTORY_MAX),
         });
         if (firstJoin) {
@@ -828,6 +846,8 @@ function aiTick() {
         const pos = randomPos();
         monster.x = pos.x;
         monster.y = pos.y;
+        monster.homeX = pos.x;
+        monster.homeY = pos.y;
         monster.wanderX = pos.x;
         monster.wanderY = pos.y;
         monster.hp = monster.maxHp;
@@ -846,23 +866,22 @@ function aiTick() {
     // - 主動怪：追最近的玩家（AGGRO_RANGE 內）
     // - 非主動怪（小蜜蜂）：只反擊曾攻擊牠的玩家
     let target = null;
-    if (def.aggressive) {
-      const found = nearestPlayer(monster, AGGRO_RANGE);
-      if (found) target = found.player;
-    }
-    if (!target && monster.targetPlayerId != null) {
+    // 先黏住既有仇恨目標（被打的反擊對象/正在追的玩家），
+    // 不因另一個玩家稍微靠近就每 tick 換目標來回跑。
+    if (monster.targetPlayerId != null) {
       const found = playerById(monster.targetPlayerId);
-      if (
-        found &&
-        found.player.joined &&
-        found.player.map === monster.map &&
-        found.player.hp > 0 &&
-        Math.hypot(found.player.x - monster.x, found.player.y - monster.y) <= LEASH_RANGE
-      ) {
+      const distTo = found ? Math.hypot(found.player.x - monster.x, found.player.y - monster.y) : Infinity;
+      if (found && found.player.joined && found.player.map === monster.map && found.player.hp > 0 && distTo <= LEASH_RANGE) {
         target = found.player;
-      } else if (!found || found.player.map !== monster.map || found.player.hp <= 0) {
+      } else {
+        // 脫戰：玩家離開地圖/死亡/跑太遠就清仇恨與舊貢獻，不會隔很久回來又被追
+        monster.contributions.delete(monster.targetPlayerId);
         monster.targetPlayerId = null;
       }
+    }
+    if (!target && def.aggressive) {
+      const found = nearestPlayer(monster, AGGRO_RANGE);
+      if (found) { target = found.player; monster.targetPlayerId = found.player.id; }
     }
 
     if (target) {
@@ -872,16 +891,22 @@ function aiTick() {
         const raw = def.atk * (0.9 + Math.random() * 0.2);
         const amount = Math.max(1, Math.round(raw * (100 / (100 + (target.def || 0)))));
         target.hp = Math.max(0, target.hp - amount);
+        if (target.hp <= 0) {
+          for (const m of monsters) if (m.targetPlayerId === target.id) m.targetPlayerId = null;
+        }
         const found = playerById(target.id);
         if (found) send(found.ws, { type: 'damage', amount, monsterName: def.name });
         schedulePresenceBroadcast();
       }
+    } else if (Math.hypot(monster.homeX - monster.x, monster.homeY - monster.y) > 280) {
+      // 被追出太遠/漂移太遠：回出生點附近，不整張地圖亂跑
+      moveToward(monster, monster.homeX, monster.homeY, 85, dtSec, 10);
     } else {
-      // 閒置時緩慢遊蕩
+      // 閒置時在出生點附近緩慢遊蕩
       if (now >= monster.nextWanderAt) {
         monster.nextWanderAt = now + 3000 + Math.random() * 4000;
-        monster.wanderX = clampNumber(monster.x + (Math.random() - 0.5) * 320, 60, data.world.width - 60, monster.x);
-        monster.wanderY = clampNumber(monster.y + (Math.random() - 0.5) * 320, 60, data.world.height - 60, monster.y);
+        monster.wanderX = clampNumber(monster.homeX + (Math.random() - 0.5) * 440, 60, data.world.width - 60, monster.x);
+        monster.wanderY = clampNumber(monster.homeY + (Math.random() - 0.5) * 440, 60, data.world.height - 60, monster.y);
       }
       moveToward(monster, monster.wanderX, monster.wanderY, 22, dtSec, 4);
     }
@@ -889,7 +914,7 @@ function aiTick() {
 }
 
 setInterval(aiTick, AI_TICK_MS).unref();
-setInterval(broadcastMonsters, 500).unref();
+setInterval(broadcastMonsters, 250).unref(); // 與 AI tick 同步，配合前端插值追怪不跳
 
 // ---------------------------------------------------------------------------
 // 啟動
