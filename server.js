@@ -1,0 +1,907 @@
+'use strict';
+
+/**
+ * 《艾爾蘭物語》公開線上版伺服器（原創實作）。
+ *
+ * 單一 Node 服務同時提供：
+ *   - 靜態檔案 public/（SPA fallback 到 index.html）
+ *   - HTTP API：帳號註冊/登入、存檔讀寫、健康檢查、遊戲資料
+ *   - WebSocket（/ws）：多人 presence、伺服器權威怪物、世界聊天
+ *
+ * 資料庫：有 DATABASE_URL 時使用 Postgres（Neon），
+ *         否則使用本機 JSON 檔（DATA_FILE 或 data/db.json）fallback。
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { WebSocketServer, WebSocket } = require('ws');
+const data = require('./data');
+
+const PORT = Number(process.env.PORT) || 3000;
+const PUBLIC_DIR = __dirname; // 扁平版：前端檔案與 server.js 同層，方便網頁上傳
+const PUBLIC_FILES = new Set(['/index.html', '/app.js', '/style.css']);
+const SAVE_MAX_BYTES = 512 * 1024;
+const BODY_MAX_BYTES = SAVE_MAX_BYTES + 64 * 1024;
+const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CHAT_HISTORY_MAX = 50;
+const BASE_ATTACK_RANGE = 420;
+
+let sessionSecret = process.env.SESSION_SECRET;
+if (!sessionSecret) {
+  sessionSecret = crypto.randomBytes(32).toString('hex');
+  console.warn('[warn] 未設定 SESSION_SECRET，已產生隨機密鑰；伺服器重啟後所有 token 將失效。正式環境請設定 SESSION_SECRET。');
+}
+
+// ---------------------------------------------------------------------------
+// 資料庫層
+// ---------------------------------------------------------------------------
+
+const usePostgres = Boolean(process.env.DATABASE_URL);
+let pgPool = null;
+
+// 本機 JSON fallback 的狀態
+const dataFile = process.env.DATA_FILE
+  ? path.resolve(process.env.DATA_FILE)
+  : path.join(__dirname, 'data', 'db.json');
+let localDb = { nextUserId: 1, users: [], saves: {} };
+
+function loadLocalDb() {
+  try {
+    const raw = fs.readFileSync(dataFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.users)) {
+      localDb = {
+        nextUserId: Number(parsed.nextUserId) || parsed.users.length + 1,
+        users: parsed.users,
+        saves: parsed.saves && typeof parsed.saves === 'object' ? parsed.saves : {},
+      };
+    }
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      console.warn(`[warn] 本機資料庫讀取失敗（${err.message}），以空資料庫啟動。`);
+    }
+  }
+}
+
+function persistLocalDb() {
+  // 原子寫入：先寫暫存檔再 rename，避免寫到一半當機損壞資料。
+  fs.mkdirSync(path.dirname(dataFile), { recursive: true });
+  const tmp = `${dataFile}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(localDb));
+  fs.renameSync(tmp, dataFile);
+}
+
+async function initDb() {
+  if (!usePostgres) {
+    loadLocalDb();
+    console.log(`[db] 使用本機 JSON 資料庫：${dataFile}`);
+    return;
+  }
+  const { Pool } = require('pg');
+  const connectionString = process.env.DATABASE_URL;
+  const needsSsl =
+    /sslmode=require/i.test(connectionString) || /neon\.tech/i.test(connectionString);
+  pgPool = new Pool({
+    connectionString,
+    ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
+  });
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id SERIAL PRIMARY KEY,
+      username TEXT UNIQUE NOT NULL,
+      pass_hash TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS saves (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `);
+  console.log('[db] 使用 Postgres 資料庫（DATABASE_URL）。');
+}
+
+// 回傳 { id, username, pass_hash, salt } 或 null
+async function findUserByName(username) {
+  if (pgPool) {
+    const { rows } = await pgPool.query(
+      'SELECT id, username, pass_hash, salt FROM users WHERE username = $1',
+      [username],
+    );
+    return rows[0] || null;
+  }
+  return localDb.users.find((u) => u.username === username) || null;
+}
+
+// 成功回傳新使用者；帳號重複回傳 null
+async function createUser(username, passHash, salt) {
+  if (pgPool) {
+    try {
+      const { rows } = await pgPool.query(
+        'INSERT INTO users (username, pass_hash, salt) VALUES ($1, $2, $3) RETURNING id, username',
+        [username, passHash, salt],
+      );
+      return rows[0];
+    } catch (err) {
+      if (err.code === '23505') return null; // unique_violation
+      throw err;
+    }
+  }
+  if (localDb.users.some((u) => u.username === username)) return null;
+  const user = {
+    id: localDb.nextUserId++,
+    username,
+    pass_hash: passHash,
+    salt,
+    created_at: new Date().toISOString(),
+  };
+  localDb.users.push(user);
+  persistLocalDb();
+  return user;
+}
+
+async function getSave(userId) {
+  if (pgPool) {
+    const { rows } = await pgPool.query('SELECT data FROM saves WHERE user_id = $1', [userId]);
+    return rows[0] ? rows[0].data : null;
+  }
+  const entry = localDb.saves[String(userId)];
+  return entry ? entry.data : null;
+}
+
+async function putSave(userId, save) {
+  if (pgPool) {
+    await pgPool.query(
+      `INSERT INTO saves (user_id, data, updated_at) VALUES ($1, $2::jsonb, now())
+       ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+      [userId, JSON.stringify(save)],
+    );
+    return;
+  }
+  localDb.saves[String(userId)] = { data: save, updated_at: new Date().toISOString() };
+  persistLocalDb();
+}
+
+// ---------------------------------------------------------------------------
+// 密碼與 Token
+// ---------------------------------------------------------------------------
+
+function hashPassword(password, salt) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived.toString('hex'));
+    });
+  });
+}
+
+async function verifyPassword(password, user) {
+  const hash = await hashPassword(password, user.salt);
+  const a = Buffer.from(hash, 'hex');
+  const b = Buffer.from(user.pass_hash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function base64url(buf) {
+  return Buffer.from(buf).toString('base64url');
+}
+
+function signToken(user) {
+  const payload = {
+    sub: user.id,
+    username: user.username,
+    exp: Date.now() + TOKEN_TTL_MS,
+  };
+  const body = base64url(JSON.stringify(payload));
+  const sig = crypto.createHmac('sha256', sessionSecret).update(body).digest();
+  return `${body}.${base64url(sig)}`;
+}
+
+// 成功回傳 payload，失敗回傳 null
+function verifyToken(token) {
+  if (typeof token !== 'string') return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const expected = base64url(crypto.createHmac('sha256', sessionSecret).update(body).digest());
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (!payload || typeof payload.sub !== 'number' || !payload.exp || payload.exp < Date.now()) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP 輔助
+// ---------------------------------------------------------------------------
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > BODY_MAX_BYTES) {
+        const err = new Error('payload too large');
+        err.status = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (total === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        const err = new Error('invalid json');
+        err.status = 400;
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function authFromRequest(req) {
+  const header = req.headers.authorization || '';
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  return match ? verifyToken(match[1].trim()) : null;
+}
+
+function validateCredentials(body) {
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (username.length < 2 || username.length > 20 || /\s/.test(username)) {
+    return { error: '使用者名稱需為 2-20 個字元，且不可包含空白。' };
+  }
+  if (password.length < 6) {
+    return { error: '密碼至少需要 6 個字元。' };
+  }
+  return { username, password };
+}
+
+async function handleApi(req, res, url) {
+  const { pathname } = url;
+
+  if (req.method === 'GET' && pathname === '/api/health') {
+    return sendJson(res, 200, { ok: true, db: usePostgres ? 'postgres' : 'local' });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/data') {
+    return sendJson(res, 200, data);
+  }
+
+  if (req.method === 'POST' && pathname === '/api/register') {
+    const body = await readJsonBody(req);
+    const { username, password, error } = validateCredentials(body);
+    if (error) return sendJson(res, 400, { error });
+    if (await findUserByName(username)) {
+      return sendJson(res, 409, { error: '此使用者名稱已被註冊。' });
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passHash = await hashPassword(password, salt);
+    const user = await createUser(username, passHash, salt);
+    if (!user) return sendJson(res, 409, { error: '此使用者名稱已被註冊。' });
+    return sendJson(res, 201, { token: signToken(user), username: user.username });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/login') {
+    const body = await readJsonBody(req);
+    const { username, password, error } = validateCredentials(body);
+    if (error) return sendJson(res, 400, { error });
+    const user = await findUserByName(username);
+    if (!user) {
+      // 仍跑一次雜湊，避免以回應時間推測帳號是否存在。
+      await hashPassword(password, '00000000000000000000000000000000');
+      return sendJson(res, 401, { error: '帳號或密碼錯誤。' });
+    }
+    if (!(await verifyPassword(password, user))) {
+      return sendJson(res, 401, { error: '帳號或密碼錯誤。' });
+    }
+    return sendJson(res, 200, { token: signToken(user), username: user.username });
+  }
+
+  if (pathname === '/api/save' && (req.method === 'GET' || req.method === 'PUT')) {
+    const auth = authFromRequest(req);
+    if (!auth) return sendJson(res, 401, { error: '未登入或 token 已過期。' });
+    if (req.method === 'GET') {
+      return sendJson(res, 200, { save: await getSave(auth.sub) });
+    }
+    const body = await readJsonBody(req);
+    if (!body || typeof body.save !== 'object' || body.save === null || Array.isArray(body.save)) {
+      return sendJson(res, 400, { error: 'save 必須是物件。' });
+    }
+    if (Buffer.byteLength(JSON.stringify(body.save)) > SAVE_MAX_BYTES) {
+      return sendJson(res, 413, { error: '存檔過大（上限 512KB）。' });
+    }
+    await putSave(auth.sub, body.save);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  return sendJson(res, 404, { error: 'not found' });
+}
+
+// ---------------------------------------------------------------------------
+// 靜態檔案（public/，SPA fallback）
+// ---------------------------------------------------------------------------
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+};
+
+function serveStatic(req, res, url) {
+  let pathname;
+  try {
+    pathname = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('bad request');
+  }
+  if (pathname === '/') pathname = '/index.html';
+  if (!PUBLIC_FILES.has(pathname)) pathname = '/index.html'; // 只公開前端三檔，其餘走 SPA fallback
+
+  const filePath = path.normalize(path.join(PUBLIC_DIR, pathname));
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep) && filePath !== PUBLIC_DIR) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('forbidden');
+  }
+
+  fs.stat(filePath, (err, stat) => {
+    if (!err && stat.isFile()) {
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Content-Length': stat.size,
+        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+      });
+      if (req.method === 'HEAD') return res.end();
+      return fs.createReadStream(filePath).pipe(res);
+    }
+    // SPA fallback：非 API 的 GET 一律回 index.html
+    const indexPath = path.join(PUBLIC_DIR, 'index.html');
+    fs.stat(indexPath, (indexErr, indexStat) => {
+      if (indexErr) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('not found（前端檔案尚未部署）');
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES['.html'],
+        'Content-Length': indexStat.size,
+        'Cache-Control': 'no-cache',
+      });
+      if (req.method === 'HEAD') return res.end();
+      return fs.createReadStream(indexPath).pipe(res);
+    });
+  });
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname.startsWith('/api/')) {
+    handleApi(req, res, url).catch((err) => {
+      console.error('[api error]', err);
+      if (!res.headersSent) {
+        sendJson(res, err.status || 500, { error: err.status ? err.message : '伺服器錯誤。' });
+      } else {
+        res.end();
+      }
+    });
+    return;
+  }
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    serveStatic(req, res, url);
+    return;
+  }
+  res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('method not allowed');
+});
+
+// ---------------------------------------------------------------------------
+// 伺服器權威怪物與多人狀態
+// ---------------------------------------------------------------------------
+
+const monsterDefs = new Map(data.monsters.map((m) => [m.id, m]));
+const skillDefs = new Map(data.skills.map((s) => [s.id, s]));
+const mapIds = new Set(data.maps.map((m) => m.id));
+
+function randomPos() {
+  const margin = 80;
+  return {
+    x: Math.round(margin + Math.random() * (data.world.width - margin * 2)),
+    y: Math.round(margin + Math.random() * (data.world.height - margin * 2)),
+  };
+}
+
+// 怪物實例：一般怪每種 6 隻、菁英 1 隻、MVP(boss) 1 隻
+const monsters = [];
+for (const def of data.monsters) {
+  const count = def.boss || def.elite ? 1 : 6;
+  for (let i = 0; i < count; i++) {
+    const pos = randomPos();
+    monsters.push({
+      id: `${def.id}-${i + 1}`,
+      defId: def.id,
+      def,
+      map: def.map,
+      x: pos.x,
+      y: pos.y,
+      hp: def.hp,
+      maxHp: def.hp,
+      alive: true,
+      respawnAt: 0,
+      lastAttackAt: 0,
+      targetPlayerId: null, // 被攻擊後反擊的對象（小蜜蜂等非主動怪靠這個）
+      contributions: new Map(), // playerId -> { damage, ws, name }
+      wanderX: pos.x,
+      wanderY: pos.y,
+      nextWanderAt: 0,
+    });
+  }
+}
+const monstersById = new Map(monsters.map((m) => [m.id, m]));
+
+const players = new Map(); // ws -> player
+let nextPlayerId = 1;
+const chatHistory = []; // { from, text, at }，保留最近 50 則
+
+function monsterSnapshot() {
+  return monsters
+    .filter((m) => m.alive)
+    .map((m) => ({ id: m.id, defId: m.defId, map: m.map, x: Math.round(m.x), y: Math.round(m.y), hp: m.hp, maxHp: m.maxHp }));
+}
+
+function presenceOf(player) {
+  return {
+    id: player.id,
+    name: player.name,
+    level: player.level,
+    job: player.job,
+    hairStyle: player.hairStyle,
+    hairColor: player.hairColor,
+    map: player.map,
+    x: Math.round(player.x),
+    y: Math.round(player.y),
+    hp: player.hp,
+    maxHp: player.maxHp,
+  };
+}
+
+function presenceList() {
+  return [...players.values()].filter((p) => p.joined).map(presenceOf);
+}
+
+function send(ws, obj) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
+function broadcast(obj, filter) {
+  const text = JSON.stringify(obj);
+  for (const [ws, player] of players) {
+    if (!player.joined) continue;
+    if (filter && !filter(player)) continue;
+    if (ws.readyState === WebSocket.OPEN) ws.send(text);
+  }
+}
+
+function broadcastPresence() {
+  broadcast({ type: 'presence', players: presenceList() });
+}
+
+function broadcastMonsters() {
+  broadcast({ type: 'monsters', monsters: monsterSnapshot() });
+}
+
+let presenceTimer = null;
+function schedulePresenceBroadcast() {
+  // move 訊息很頻繁，合併到每 100ms 最多廣播一次
+  if (presenceTimer) return;
+  presenceTimer = setTimeout(() => {
+    presenceTimer = null;
+    broadcastPresence();
+  }, 100);
+}
+
+function clampNumber(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizeCharacter(character, fallbackName) {
+  const c = character && typeof character === 'object' ? character : {};
+  const maxHp = clampNumber(c.maxHp, 1, 1000000, 100);
+  return {
+    name: (typeof c.name === 'string' && c.name.trim() ? c.name.trim() : fallbackName).slice(0, 20),
+    level: Math.round(clampNumber(c.level, 1, 999, 1)),
+    job: typeof c.job === 'string' ? c.job.slice(0, 32) : 'novice',
+    hairStyle: c.hairStyle === undefined ? 0 : c.hairStyle,
+    hairColor: c.hairColor === undefined ? '#000000' : c.hairColor,
+    map: mapIds.has(c.map) ? c.map : 'town',
+    x: clampNumber(c.x, 0, data.world.width, data.world.width / 2),
+    y: clampNumber(c.y, 0, data.world.height, data.world.height / 2),
+    hp: clampNumber(c.hp, 0, maxHp, maxHp),
+    maxHp,
+    atk: clampNumber(c.atk, 0, 100000, 10),
+    matk: clampNumber(c.matk, 0, 100000, 0),
+    def: clampNumber(c.def, 0, 100000, 0),
+  };
+}
+
+function rollDrop(def) {
+  // 卡片與裝備各自獨立判定；同一次只掉一件，卡片優先。
+  if (Math.random() < (def.cardChance || 0)) {
+    const stats = ['atk', 'matk', 'def', 'maxHp'];
+    const stat = stats[Math.floor(Math.random() * stats.length)];
+    const amount = stat === 'maxHp' ? def.level * 2 + 10 : Math.ceil(def.level / 5) + 2;
+    return { name: `${def.name}卡片`, type: 'card', stat, amount };
+  }
+  if (def.drop && Math.random() < (def.dropChance || 0)) {
+    return { name: def.drop.name, type: def.drop.type, atk: def.drop.atk || 0, def: def.drop.def || 0 };
+  }
+  return null;
+}
+
+function killMonster(monster) {
+  const def = monster.def;
+  monster.alive = false;
+  monster.hp = 0;
+  monster.respawnAt = Date.now() + (def.boss ? 120000 : def.elite ? 60000 : 5000);
+  monster.targetPlayerId = null;
+
+  const contributors = [...monster.contributions.values()];
+  const totalDamage = contributors.reduce((sum, c) => sum + c.damage, 0) || 1;
+  const killerNames = [];
+  for (const c of contributors) {
+    killerNames.push(c.name);
+    // 所有貢獻者得全額經驗；Zeny 依傷害比例；掉落各自獨立判定。
+    send(c.ws, {
+      type: 'reward',
+      exp: def.exp,
+      zeny: Math.max(0, Math.round((def.zeny * c.damage) / totalDamage)),
+      item: rollDrop(def),
+      monsterName: def.name,
+    });
+  }
+  monster.contributions.clear();
+
+  if (def.boss || def.elite) {
+    const who = killerNames.length ? `（由 ${killerNames.join('、')} 擊殺）` : '';
+    const text = def.boss
+      ? `⚔️ MVP「${def.name}」已被擊敗！${who}`
+      : `⚔️ 菁英「${def.name}」已被擊敗！${who}`;
+    broadcast({ type: 'system', text });
+  }
+  broadcastMonsters();
+}
+
+function handleAttack(ws, player, msg) {
+  const monster = monstersById.get(msg.monsterId);
+  if (!monster || !monster.alive) return;
+  if (monster.map !== player.map) return;
+
+  const skill = msg.skillId ? skillDefs.get(msg.skillId) : null;
+  if (msg.skillId && !skill) return;
+  if (skill && (skill.type === 'heal' || skill.type === 'buff')) return;
+
+  const range = Math.max(BASE_ATTACK_RANGE, skill ? skill.range || 0 : 0);
+  const dist = Math.hypot(monster.x - player.x, monster.y - player.y);
+  if (dist > range) return;
+
+  const baseStat = skill && skill.magic ? player.matk || player.atk : player.atk || 10;
+  const multiplier = skill ? skill.multiplier || 1 : 1;
+  const critChance = skill && skill.id === 'deadly_strike' ? 0.3 : 0.12;
+  const crit = Math.random() < critChance;
+  const raw = baseStat * multiplier * (0.9 + Math.random() * 0.2);
+  const mitigated = raw * (100 / (100 + (monster.def.def || 0)));
+  const damage = Math.max(1, Math.round(mitigated * (crit ? 1.5 : 1)));
+
+  monster.hp = Math.max(0, monster.hp - damage);
+  const prev = monster.contributions.get(player.id);
+  monster.contributions.set(player.id, {
+    damage: (prev ? prev.damage : 0) + damage,
+    ws,
+    name: player.name,
+  });
+  // 被攻擊後反擊攻擊者（小蜜蜂 aggressive:false 也靠這個）
+  monster.targetPlayerId = player.id;
+
+  broadcast(
+    {
+      type: 'hit',
+      monsterId: monster.id,
+      damage,
+      crit,
+      skillId: skill ? skill.id : null,
+      playerId: player.id,
+      x: Math.round(monster.x),
+      y: Math.round(monster.y),
+    },
+    (p) => p.map === monster.map,
+  );
+
+  if (monster.hp <= 0) {
+    killMonster(monster);
+  } else {
+    broadcastMonsters();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket
+// ---------------------------------------------------------------------------
+
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+wss.on('connection', (ws, req) => {
+  const url = new URL(req.url, 'http://localhost');
+  const auth = verifyToken(url.searchParams.get('token') || '');
+  if (!auth) {
+    ws.close(4001, 'unauthorized');
+    return;
+  }
+
+  const player = {
+    id: nextPlayerId++,
+    userId: auth.sub,
+    username: auth.username,
+    joined: false,
+    name: auth.username,
+    level: 1,
+    job: 'novice',
+    hairStyle: 0,
+    hairColor: '#000000',
+    map: 'town',
+    x: data.world.width / 2,
+    y: data.world.height / 2,
+    hp: 100,
+    maxHp: 100,
+    atk: 10,
+    matk: 0,
+    def: 0,
+  };
+  players.set(ws, player);
+
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg.type !== 'string') return;
+
+    switch (msg.type) {
+      case 'ping':
+        send(ws, { type: 'pong' });
+        break;
+
+      case 'join': {
+        Object.assign(player, sanitizeCharacter(msg.character, player.username));
+        const firstJoin = !player.joined;
+        player.joined = true;
+        send(ws, {
+          type: 'welcome',
+          playerId: player.id,
+          players: presenceList(),
+          monsters: monsterSnapshot(),
+          chat: chatHistory.slice(-CHAT_HISTORY_MAX),
+        });
+        if (firstJoin) {
+          broadcast({ type: 'system', text: `${player.name} 進入了艾爾蘭大陸。` }, (p) => p.id !== player.id);
+        }
+        broadcastPresence();
+        break;
+      }
+
+      case 'move': {
+        if (!player.joined) return;
+        player.x = clampNumber(msg.x, 0, data.world.width, player.x);
+        player.y = clampNumber(msg.y, 0, data.world.height, player.y);
+        if (mapIds.has(msg.map)) player.map = msg.map;
+        if (msg.maxHp !== undefined) player.maxHp = clampNumber(msg.maxHp, 1, 1000000, player.maxHp);
+        if (msg.hp !== undefined) player.hp = clampNumber(msg.hp, 0, player.maxHp, player.hp);
+        schedulePresenceBroadcast();
+        break;
+      }
+
+      case 'attack':
+        if (!player.joined) return;
+        handleAttack(ws, player, msg);
+        break;
+
+      case 'chat': {
+        if (!player.joined) return;
+        const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 200) : '';
+        if (!text) return;
+        const entry = { from: player.name, text, at: Date.now() };
+        chatHistory.push(entry);
+        if (chatHistory.length > CHAT_HISTORY_MAX) {
+          chatHistory.splice(0, chatHistory.length - CHAT_HISTORY_MAX);
+        }
+        broadcast({ type: 'chat', ...entry });
+        break;
+      }
+
+      default:
+        break;
+    }
+  });
+
+  const cleanup = () => {
+    if (!players.has(ws)) return;
+    players.delete(ws);
+    for (const monster of monsters) {
+      if (monster.targetPlayerId === player.id) monster.targetPlayerId = null;
+    }
+    if (player.joined) broadcastPresence();
+  };
+  ws.on('close', cleanup);
+  ws.on('error', cleanup);
+});
+
+// ---------------------------------------------------------------------------
+// 怪物 AI 與定期廣播
+// ---------------------------------------------------------------------------
+
+const AI_TICK_MS = 250;
+const MONSTER_ATTACK_INTERVAL_MS = 1200;
+const AGGRO_RANGE = 360;
+const LEASH_RANGE = 560;
+
+function nearestPlayer(monster, maxDist) {
+  let best = null;
+  let bestDist = maxDist;
+  for (const player of players.values()) {
+    if (!player.joined || player.map !== monster.map || player.hp <= 0) continue;
+    const dist = Math.hypot(player.x - monster.x, player.y - monster.y);
+    if (dist < bestDist) {
+      best = player;
+      bestDist = dist;
+    }
+  }
+  return best ? { player: best, dist: bestDist } : null;
+}
+
+function playerById(id) {
+  for (const [ws, player] of players) {
+    if (player.id === id) return { ws, player };
+  }
+  return null;
+}
+
+function moveToward(monster, tx, ty, speedPxPerSec, dtSec, stopDist) {
+  const dx = tx - monster.x;
+  const dy = ty - monster.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= stopDist || dist === 0) return dist;
+  const step = Math.min(speedPxPerSec * dtSec, dist - stopDist);
+  monster.x += (dx / dist) * step;
+  monster.y += (dy / dist) * step;
+  monster.x = clampNumber(monster.x, 20, data.world.width - 20, monster.x);
+  monster.y = clampNumber(monster.y, 20, data.world.height - 20, monster.y);
+  return Math.hypot(tx - monster.x, ty - monster.y);
+}
+
+let lastAiAt = Date.now();
+function aiTick() {
+  const now = Date.now();
+  const dtSec = Math.min(1, (now - lastAiAt) / 1000);
+  lastAiAt = now;
+
+  for (const monster of monsters) {
+    if (!monster.alive) {
+      if (now >= monster.respawnAt) {
+        const pos = randomPos();
+        monster.x = pos.x;
+        monster.y = pos.y;
+        monster.wanderX = pos.x;
+        monster.wanderY = pos.y;
+        monster.hp = monster.maxHp;
+        monster.alive = true;
+        monster.targetPlayerId = null;
+        monster.contributions.clear();
+      }
+      continue;
+    }
+
+    const def = monster.def;
+    const attackRange = 44 + (def.size || 24) / 2;
+    const chaseSpeed = def.boss ? 46 : def.elite ? 56 : 72;
+
+    // 決定追擊目標：
+    // - 主動怪：追最近的玩家（AGGRO_RANGE 內）
+    // - 非主動怪（小蜜蜂）：只反擊曾攻擊牠的玩家
+    let target = null;
+    if (def.aggressive) {
+      const found = nearestPlayer(monster, AGGRO_RANGE);
+      if (found) target = found.player;
+    }
+    if (!target && monster.targetPlayerId != null) {
+      const found = playerById(monster.targetPlayerId);
+      if (
+        found &&
+        found.player.joined &&
+        found.player.map === monster.map &&
+        found.player.hp > 0 &&
+        Math.hypot(found.player.x - monster.x, found.player.y - monster.y) <= LEASH_RANGE
+      ) {
+        target = found.player;
+      } else if (!found || found.player.map !== monster.map || found.player.hp <= 0) {
+        monster.targetPlayerId = null;
+      }
+    }
+
+    if (target) {
+      const dist = moveToward(monster, target.x, target.y, chaseSpeed, dtSec, attackRange * 0.8);
+      if (dist <= attackRange && now - monster.lastAttackAt >= MONSTER_ATTACK_INTERVAL_MS) {
+        monster.lastAttackAt = now;
+        const raw = def.atk * (0.9 + Math.random() * 0.2);
+        const amount = Math.max(1, Math.round(raw * (100 / (100 + (target.def || 0)))));
+        target.hp = Math.max(0, target.hp - amount);
+        const found = playerById(target.id);
+        if (found) send(found.ws, { type: 'damage', amount, monsterName: def.name });
+        schedulePresenceBroadcast();
+      }
+    } else {
+      // 閒置時緩慢遊蕩
+      if (now >= monster.nextWanderAt) {
+        monster.nextWanderAt = now + 3000 + Math.random() * 4000;
+        monster.wanderX = clampNumber(monster.x + (Math.random() - 0.5) * 320, 60, data.world.width - 60, monster.x);
+        monster.wanderY = clampNumber(monster.y + (Math.random() - 0.5) * 320, 60, data.world.height - 60, monster.y);
+      }
+      moveToward(monster, monster.wanderX, monster.wanderY, 22, dtSec, 4);
+    }
+  }
+}
+
+setInterval(aiTick, AI_TICK_MS).unref();
+setInterval(broadcastMonsters, 500).unref();
+
+// ---------------------------------------------------------------------------
+// 啟動
+// ---------------------------------------------------------------------------
+
+initDb()
+  .then(() => {
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`《艾爾蘭物語》伺服器已啟動：http://localhost:${PORT}（db: ${usePostgres ? 'postgres' : 'local'}）`);
+    });
+  })
+  .catch((err) => {
+    console.error('[fatal] 資料庫初始化失敗，伺服器未啟動：', err);
+    process.exit(1);
+  });

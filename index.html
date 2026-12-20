@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1b2a4a">
+<title>艾爾蘭物語 — 線上冒險</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===== 登入 / 註冊 ===== -->
+<section id="authScreen" class="screen">
+  <div class="auth-card">
+    <div class="logo">⚔️</div>
+    <h1>艾爾蘭物語</h1>
+    <p class="subtitle">與夥伴一起冒險的線上世界</p>
+    <h2 id="authTitle">登入</h2>
+    <form id="authForm" autocomplete="on">
+      <label>帳號
+        <input id="authUser" type="text" autocomplete="username" maxlength="24" placeholder="輸入帳號" required>
+      </label>
+      <label>密碼
+        <input id="authPass" type="password" autocomplete="current-password" maxlength="64" placeholder="輸入密碼" required>
+      </label>
+      <p id="authError" class="error" role="alert"></p>
+      <p id="authStatus" class="status"></p>
+      <button id="authSubmit" type="submit" class="btn primary big">登入</button>
+    </form>
+    <button id="authToggle" type="button" class="btn ghost">還沒有帳號？註冊新帳號</button>
+    <p class="hint">免費伺服器閒置時會休眠，首次連線可能需要等候約 30 秒喚醒。</p>
+  </div>
+</section>
+
+<!-- ===== 角色選擇 ===== -->
+<section id="selectScreen" class="screen hidden">
+  <div class="select-wrap">
+    <header class="select-head">
+      <h1>⚔️ 艾爾蘭物語</h1>
+      <div class="select-user">
+        <span id="selectUser"></span>
+        <button id="logoutBtn" class="btn small">登出</button>
+      </div>
+    </header>
+    <h2>選擇角色 <span class="muted">（最多 6 個欄位，進度不會因切換而消失）</span></h2>
+    <p id="selectStatus" class="status"></p>
+    <div id="slotGrid" class="slot-grid"></div>
+
+    <div id="createPanel" class="create-panel hidden">
+      <h2>建立新角色</h2>
+      <div class="create-layout">
+        <div class="preview-box">
+          <canvas id="previewCanvas" width="180" height="220"></canvas>
+          <p class="muted">即時預覽</p>
+        </div>
+        <div class="create-form">
+          <label>角色名字
+            <input id="newName" type="text" maxlength="12" placeholder="2–12 個字">
+          </label>
+          <p class="field-label">髮型（12 款）</p>
+          <div id="hairGrid" class="hair-grid"></div>
+          <p class="field-label">髮色</p>
+          <div id="colorGrid" class="color-grid"></div>
+          <p id="createError" class="error"></p>
+          <div class="row">
+            <button id="createConfirm" class="btn primary big">建立角色</button>
+            <button id="createCancel" class="btn">取消</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ===== 遊戲 ===== -->
+<section id="gameScreen" class="screen hidden">
+  <canvas id="gameCanvas"></canvas>
+
+  <!-- HUD 左上 -->
+  <div id="hud">
+    <div id="charInfo">Lv.1 初心者</div>
+    <div class="bar hp"><div id="hpFill"></div><span id="hpText"></span></div>
+    <div class="bar sp"><div id="spFill"></div><span id="spText"></span></div>
+    <div class="bar exp"><div id="expFill"></div><span id="expText"></span></div>
+    <div class="hud-row">
+      <span id="zenyText">💰 0</span>
+      <span id="connStatus" class="conn off">● 連線中</span>
+    </div>
+  </div>
+
+  <!-- 小地圖 + 地圖名 -->
+  <div id="minimapBox">
+    <canvas id="minimap" width="112" height="84"></canvas>
+    <div id="mapName">—</div>
+  </div>
+
+  <!-- 右側功能按鈕 -->
+  <nav id="sideMenu">
+    <button data-panel="character" title="角色">🧑<span>角色</span></button>
+    <button data-panel="bag" title="背包">🎒<span>背包</span></button>
+    <button data-panel="shop" title="商店">🛒<span>商店</span></button>
+    <button data-panel="quest" title="任務">📜<span>任務</span></button>
+    <button data-panel="map" title="地圖">🗺️<span>地圖</span></button>
+    <button data-panel="more" title="更多">⚙️<span>更多</span></button>
+  </nav>
+
+  <!-- 聊天 -->
+  <div id="chatBox">
+    <button id="chatToggle" type="button">💬 世界聊天 <span id="chatArrow">▾</span></button>
+    <div id="chatBody">
+      <div id="chatLog"></div>
+      <form id="chatForm">
+        <input id="chatInput" type="text" maxlength="120" placeholder="輸入訊息…" autocomplete="off">
+        <button type="submit" class="btn small primary">送出</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 底部快捷列 -->
+  <div id="bottomBar">
+    <button id="autoBtn" type="button" class="hot auto">🤖<span>自動</span></button>
+    <div id="hotbar"></div>
+  </div>
+
+  <div id="targetInfo" class="hidden"></div>
+  <div id="toast" class="hidden"></div>
+
+  <!-- 系統面板 -->
+  <div id="panelModal" class="modal hidden">
+    <div class="panel-card">
+      <header class="panel-head">
+        <h2 id="panelTitle">面板</h2>
+        <button id="panelClose" class="btn small" aria-label="關閉">✕</button>
+      </header>
+      <nav id="panelTabs"></nav>
+      <div id="panelBody"></div>
+    </div>
+  </div>
+
+  <!-- 離線結算 -->
+  <div id="offlineModal" class="modal hidden">
+    <div class="panel-card narrow">
+      <header class="panel-head"><h2>🌙 離線結算</h2></header>
+      <div id="offlineBody" class="pad"></div>
+      <div class="pad"><button id="offlineOk" class="btn primary big">領取</button></div>
+    </div>
+  </div>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>

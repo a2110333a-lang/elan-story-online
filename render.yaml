@@ -1,0 +1,18 @@
+# Render Blueprint：https://render.com/docs/blueprint-spec
+# 在 Render 選 New > Blueprint，連接此 repo 後即依此檔建立服務。
+services:
+  - type: web
+    name: elan-story-online
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
+      # 在 Render 後台手動填入 Neon 的連線字串（不要寫進 repo）
+      - key: DATABASE_URL
+        sync: false
