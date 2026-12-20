@@ -21,7 +21,7 @@ const data = require('./data');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = __dirname; // 扁平版：前端檔案與 server.js 同層，方便網頁上傳
-const PUBLIC_FILES = new Set(['/index.html', '/app.js', '/style.css']);
+const PUBLIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/bgm.mp3']);
 const SAVE_MAX_BYTES = 512 * 1024;
 const BODY_MAX_BYTES = SAVE_MAX_BYTES + 64 * 1024;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -362,6 +362,7 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.webp': 'image/webp',
   '.woff2': 'font/woff2',
+  '.mp3': 'audio/mpeg',
 };
 
 function serveStatic(req, res, url) {

@@ -1132,6 +1132,7 @@ function applySoundSettings() {
   }
   const btn = $('muteBtn');
   if (btn) btn.innerHTML = (soundSettings.muted ? '🔇' : '🔊') + '<span>音效</span>';
+  if (bgmAudio) bgmAudio.volume = bgmVolume();
   if (!soundSettings.music || soundSettings.muted) stopMusic();
   else maybeStartMusic();
 }
@@ -1139,9 +1140,8 @@ function applySoundSettings() {
 ['pointerdown', 'click', 'keydown'].forEach((ev) =>
   window.addEventListener(ev, () => { if (ensureAudio()) maybeStartMusic(); }, { passive: true }));
 document.addEventListener('visibilitychange', () => {
-  if (!audioCtx || !musicGain) return;
-  // 分頁隱藏時音樂降到近乎無聲，回到前景恢復
-  musicGain.gain.setTargetAtTime(document.hidden ? 0.001 : 0.32, audioCtx.currentTime, 0.15);
+  if (document.hidden) stopMusic();
+  else maybeStartMusic();
 });
 function sfxReady(kind, minGapMs) {
   if (!soundSettings.sfx || soundSettings.muted) return false;
@@ -1294,79 +1294,32 @@ function sfxInvite() {
   arp([880, 880, 1175], 0.12, { type: 'sine', vol: 0.12, dur: 0.25 });
 }
 
-/* ----- 背景音樂：合成和弦琶音，依地圖主題變調 ----- */
-const MUSIC_THEMES = {
-  // root: 主音 MIDI；chords: 每小節和弦（相對 root 的半音）；arp: 八分音符琶音型（和弦音索引，-1 休止）
-  town:   { bpm: 92,  root: 60, wave: 'triangle', chords: [[0, 4, 7], [7, 11, 14], [9, 12, 16], [5, 9, 12]], arp: [0, 1, 2, 1, 0, 1, 2, 1], bassEvery: 4 },
-  plains: { bpm: 106, root: 62, wave: 'triangle', chords: [[0, 4, 7], [5, 9, 12], [7, 11, 14], [0, 4, 7]], arp: [0, 2, 1, 2, 0, 2, 1, 2], bassEvery: 2 },
-  forest: { bpm: 76,  root: 57, wave: 'sine',     chords: [[0, 3, 7], [8, 12, 15], [3, 7, 10], [10, 14, 17]], arp: [0, -1, 1, 2, -1, 1, 2, -1], bassEvery: 8 },
-  ruins:  { bpm: 66,  root: 50, wave: 'triangle', chords: [[0, 3, 7], [0, 3, 7], [8, 12, 15], [7, 11, 14]], arp: [0, -1, -1, 1, -1, 2, -1, -1], bassEvery: 8 },
-  canyon: { bpm: 116, root: 52, wave: 'sawtooth', chords: [[0, 3, 7], [0, 3, 7], [5, 8, 12], [7, 10, 14]], arp: [0, 0, 1, 0, 2, 1, 0, 1], bassEvery: 2 },
-  snow:   { bpm: 72,  root: 65, wave: 'sine',     chords: [[0, 4, 7], [9, 12, 16], [5, 9, 12], [7, 11, 14]], arp: [2, -1, 1, -1, 0, -1, 1, 2], bassEvery: 8 }
-};
-let musicTimer = null, musicTheme = 'town', musicPendingTheme = null;
-let musicStep = 0, musicNextAt = 0;
-function midiFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
-function musicNote(midi, at, dur, vol, type) {
-  const osc = audioCtx.createOscillator();
-  const g = audioCtx.createGain();
-  osc.type = type;
-  osc.frequency.value = midiFreq(midi);
-  g.gain.setValueAtTime(0.0001, at);
-  g.gain.exponentialRampToValueAtTime(vol, at + 0.03);
-  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-  osc.connect(g); g.connect(musicGain);
-  osc.start(at); osc.stop(at + dur + 0.05);
+/* ----- 背景音樂：《遊戲主題曲》（使用者提供，Suno 生成）循環播放 ----- */
+let bgmAudio = null;
+function bgmVolume() {
+  return (soundSettings.muted || !soundSettings.music) ? 0 : 0.45 * soundSettings.volume;
 }
-function scheduleMusic() {
-  if (!audioCtx || document.hidden) { musicNextAt = 0; return; }
-  const theme = MUSIC_THEMES[musicTheme] || MUSIC_THEMES.town;
-  const stepDur = 60 / theme.bpm / 2; // 八分音符
-  if (!musicNextAt || musicNextAt < audioCtx.currentTime) musicNextAt = audioCtx.currentTime + 0.06;
-  while (musicNextAt < audioCtx.currentTime + 0.25) { // lookahead 排程
-    const bar = Math.floor(musicStep / 8) % theme.chords.length;
-    const chord = theme.chords[bar];
-    const idx = theme.arp[musicStep % 8];
-    if (idx >= 0) musicNote(theme.root + 12 + chord[idx % chord.length], musicNextAt, stepDur * 1.8, 0.11, theme.wave);
-    if (musicStep % theme.bassEvery === 0) {
-      musicNote(theme.root - 12 + chord[0], musicNextAt, stepDur * theme.bassEvery * 0.95, 0.13, 'sine');
-    }
-    if (musicStep % 8 === 0) { // 小節開頭鋪一層和弦墊
-      chord.forEach((n) => musicNote(theme.root + n, musicNextAt, stepDur * 8, 0.028, 'sine'));
-    }
-    musicStep++;
-    musicNextAt += stepDur;
+function ensureBgm() {
+  if (!bgmAudio) {
+    bgmAudio = new Audio('bgm.mp3');
+    bgmAudio.loop = true;
+    bgmAudio.preload = 'auto';
   }
+  bgmAudio.volume = bgmVolume();
+  return bgmAudio;
 }
 function maybeStartMusic() {
   if (!soundSettings.music || soundSettings.muted || !inGame) return;
-  if (!ensureAudio() || musicTimer) return;
-  musicNextAt = 0;
-  scheduleMusic();
-  musicTimer = setInterval(scheduleMusic, 100);
+  if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+  const a = ensureBgm();
+  if (a.paused) { const p = a.play(); if (p && p.catch) p.catch(() => {}); }
 }
 function stopMusic() {
-  if (musicTimer) { clearInterval(musicTimer); musicTimer = null; }
-  musicNextAt = 0;
+  if (bgmAudio && !bgmAudio.paused) bgmAudio.pause();
 }
 function setMusicTheme(theme) {
-  if (!MUSIC_THEMES[theme]) theme = 'town';
-  if (theme === musicTheme && !musicPendingTheme) { maybeStartMusic(); return; }
-  if (!audioCtx || !musicTimer) { musicTheme = theme; maybeStartMusic(); return; }
-  // 淡出 → 切主題 → 淡入
-  musicPendingTheme = theme;
-  const t = audioCtx.currentTime;
-  musicGain.gain.cancelScheduledValues(t);
-  musicGain.gain.setValueAtTime(musicGain.gain.value, t);
-  musicGain.gain.linearRampToValueAtTime(0.001, t + 0.45);
-  setTimeout(() => {
-    if (musicPendingTheme) { musicTheme = musicPendingTheme; musicPendingTheme = null; musicStep = 0; musicNextAt = 0; }
-    if (musicGain && audioCtx && !document.hidden) {
-      musicGain.gain.cancelScheduledValues(audioCtx.currentTime);
-      musicGain.gain.setValueAtTime(0.001, audioCtx.currentTime);
-      musicGain.gain.linearRampToValueAtTime(0.32, audioCtx.currentTime + 0.6);
-    }
-  }, 480);
+  // 主題曲全地圖共用，切地圖不中斷播放
+  maybeStartMusic();
 }
 
 /* ---------------- 經驗 / 升級 ---------------- */
