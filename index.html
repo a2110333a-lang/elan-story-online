@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#1b2a4a">
 <title>艾爾蘭物語 — 線上冒險</title>
-<link rel="stylesheet" href="style.css?v=20261220c">
+<link rel="stylesheet" href="style.css?v=20261220d">
 </head>
 <body>
 
@@ -88,6 +88,9 @@
     </div>
   </div>
 
+  <!-- 隊員小框架 -->
+  <div id="partyFrames" class="hidden"></div>
+
   <!-- 小地圖 + 地圖名 -->
   <div id="minimapBox">
     <canvas id="minimap" width="112" height="84"></canvas>
@@ -100,6 +103,7 @@
     <button data-panel="bag" title="背包">🎒<span>背包</span></button>
     <button data-panel="shop" title="商店">🛒<span>商店</span></button>
     <button data-panel="quest" title="任務">📜<span>任務</span></button>
+    <button data-panel="party" title="隊伍">🤝<span>隊伍</span></button>
     <button data-panel="map" title="地圖">🗺️<span>地圖</span></button>
     <button data-panel="more" title="更多">⚙️<span>更多</span></button>
   </nav>
@@ -108,6 +112,10 @@
   <div id="chatBox">
     <button id="chatToggle" type="button">💬 世界聊天 <span id="chatArrow">▾</span></button>
     <div id="chatBody">
+      <div id="chatChannels">
+        <button type="button" data-channel="world" class="sel">🌍 世界</button>
+        <button type="button" data-channel="party">🤝 隊伍</button>
+      </div>
       <div id="chatLog"></div>
       <form id="chatForm">
         <input id="chatInput" type="text" maxlength="120" placeholder="輸入訊息…" autocomplete="off">
@@ -137,6 +145,15 @@
     </div>
   </div>
 
+  <!-- 組隊邀請 -->
+  <div id="partyInvite" class="hidden">
+    <div id="partyInviteText">有人邀請你加入隊伍</div>
+    <div class="row">
+      <button id="partyInviteAccept" type="button" class="btn primary">接受</button>
+      <button id="partyInviteDecline" type="button" class="btn">拒絕</button>
+    </div>
+  </div>
+
   <!-- 離線結算 -->
   <div id="offlineModal" class="modal hidden">
     <div class="panel-card narrow">
@@ -147,6 +164,6 @@
   </div>
 </section>
 
-<script src="app.js?v=20261220c"></script>
+<script src="app.js?v=20261220d"></script>
 </body>
 </html>

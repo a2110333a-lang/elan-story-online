@@ -100,6 +100,9 @@ let buffUntil = 0;
 let facing = 1, walkPhase = 0, moving = false;
 let camera = { x: 0, y: 0 };
 let panelTab = 'character';
+let party = null;           // {id, leaderId, members:[...]}，以伺服器 party_update 為準
+let chatChannel = 'world';  // 'world' | 'party'
+let partyInviteFromId = null, partyInviteTimer = null;
 let authMode = 'login';
 let createSel = { slot: -1, hairStyle: 0, hairColor: HAIR_COLORS[1] };
 let saveTimer = null, inGame = false, lastFrame = performance.now(), lastTickSecond = 0;
@@ -645,6 +648,7 @@ function startGame(slot) {
   if (char.hp <= 0) char.hp = derived.maxHp;
   if (char.sp < 0) char.sp = derived.maxSp;
   targetMonsterId = null; manualTargetId = null; moveTarget = null; autoBattle = false; autoMoveSuppress = false;
+  party = null; renderPartyFrames(); hidePartyInvite();
   $('autoBtn').classList.remove('on');
   showScreen('gameScreen');
   buildHotbar(); updateHud(); renderChat();
@@ -834,21 +838,31 @@ function handleWs(msg) {
       players = (msg.players || []).filter((p) => p.id !== playerId);
       if (Array.isArray(msg.monsters)) { mergeMonsters(msg.monsters); localMode = false; }
       if (Array.isArray(msg.chat)) {
-        chatLog = msg.chat.map((c) => ({ from: c.from, text: c.text, at: c.at }));
+        chatLog = msg.chat.map((c) => ({ from: c.from, text: c.text, at: c.at, channel: c.channel }));
         renderChat();
       }
+      party = msg.party || null;
+      renderPartyFrames();
       systemChat('🌐 已連上伺服器，歡迎來到艾爾蘭世界！');
       break;
     case 'presence':
       players = (msg.players || []).filter((p) => p.id !== playerId);
-      if (panelTab === 'online' && !$('panelModal').classList.contains('hidden')) renderPanel();
+      if ((panelTab === 'online' || panelTab === 'party') && !$('panelModal').classList.contains('hidden')) renderPanel();
+      break;
+    case 'party_update':
+      party = msg.party || null;
+      renderPartyFrames();
+      if (panelTab === 'party' && !$('panelModal').classList.contains('hidden')) renderPanel();
+      break;
+    case 'party_invite':
+      showPartyInvite(msg);
       break;
     case 'monsters':
       mergeMonsters(msg.monsters || []);
       localMode = false;
       break;
     case 'chat':
-      pushChat(msg.from, msg.text);
+      pushChat(msg.from, msg.text, msg.channel);
       if (msg.from && msg.from !== char.name) bubbles[msg.from] = { text: msg.text, until: Date.now() + 4500 };
       break;
     case 'hit': {
@@ -860,7 +874,7 @@ function handleWs(msg) {
       if (m) m.hurtAt = performance.now(); // 與 drawWorld 的 rAF 時鐘一致
       break;
     }
-    case 'reward': onReward(msg.exp || 0, msg.zeny || 0, msg.item || null, msg.monsterName || '');
+    case 'reward': onReward(msg.exp || 0, msg.zeny || 0, msg.item || null, msg.monsterName || '', !!msg.partyShare);
       break;
     case 'damage': onDamage(msg.amount || 0, msg.monsterName || '怪物');
       break;
@@ -937,11 +951,11 @@ function normalizeItem(item) {
   }
   return null;
 }
-function onReward(exp, zeny, item, monsterName) {
+function onReward(exp, zeny, item, monsterName, partyShare) {
   if (!char) return;
-  char.kills = (char.kills || 0) + 1;
+  if (!partyShare) char.kills = (char.kills || 0) + 1;
   char.zeny += zeny;
-  if (exp > 0) addFloater(char.x, char.y - 88, '+' + exp + ' EXP', '#ffe27a', 16);
+  if (exp > 0) addFloater(char.x, char.y - 88, (partyShare ? '🤝 +' : '+') + exp + ' EXP', partyShare ? '#7be495' : '#ffe27a', 16);
   if (zeny > 0) addFloater(char.x, char.y - 70, '+' + zeny + ' Zeny', '#ffd97a', 14);
   gainExp(exp);
   const it = normalizeItem(item);
@@ -988,8 +1002,8 @@ function onDamage(amount, monsterName) {
 }
 
 /* ---------------- 聊天 ---------------- */
-function pushChat(from, text) {
-  chatLog.push({ from, text, at: Date.now() });
+function pushChat(from, text, channel) {
+  chatLog.push({ from, text, at: Date.now(), channel: channel || 'world' });
   if (chatLog.length > 80) chatLog.shift();
   renderChat();
 }
@@ -998,7 +1012,9 @@ function renderChat() {
   const log = $('chatLog');
   if (!log) return;
   log.innerHTML = chatLog.map((c) => c.from
-    ? '<div><span class="who">' + esc(c.from) + '：</span>' + esc(c.text) + '</div>'
+    ? (c.channel === 'party'
+      ? '<div class="party"><span class="who">[隊伍] ' + esc(c.from) + '：</span>' + esc(c.text) + '</div>'
+      : '<div><span class="who">' + esc(c.from) + '：</span>' + esc(c.text) + '</div>')
     : '<div class="sys">' + esc(c.text) + '</div>').join('');
   log.scrollTop = log.scrollHeight;
 }
@@ -1008,16 +1024,63 @@ $('chatForm').addEventListener('submit', (ev) => {
   const text = input.value.trim();
   if (!text || !char) return;
   input.value = '';
-  if (!wsSend({ type: 'chat', text })) {
-    pushChat(char.name, text);
+  if (chatChannel === 'party' && !party) { toast('你還沒有隊伍，先邀請朋友組隊吧！'); return; }
+  if (!wsSend({ type: 'chat', text, channel: chatChannel })) {
+    pushChat(char.name, text, chatChannel);
     systemChat('（目前離線，訊息只顯示在本地）');
   }
   bubbles[char.name] = { text, until: Date.now() + 4500 };
 });
+document.querySelectorAll('#chatChannels button').forEach((b) => b.addEventListener('click', () => {
+  chatChannel = b.dataset.channel;
+  document.querySelectorAll('#chatChannels button').forEach((x) => x.classList.toggle('sel', x === b));
+  $('chatInput').placeholder = chatChannel === 'party' ? '輸入隊伍訊息…' : '輸入訊息…';
+  $('chatInput').focus();
+}));
 $('chatToggle').addEventListener('click', () => {
   const box = $('chatBox');
   box.classList.toggle('collapsed');
   $('chatArrow').textContent = box.classList.contains('collapsed') ? '▸' : '▾';
+});
+
+/* ---------------- 組隊 UI ---------------- */
+function isPartyMember(id) {
+  return !!(party && party.members.some((m) => m.id === id));
+}
+function renderPartyFrames() {
+  const box = $('partyFrames');
+  if (!box) return;
+  const others = party ? party.members.filter((m) => m.id !== playerId) : [];
+  if (!others.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.classList.remove('hidden');
+  box.innerHTML = others.map((m) => {
+    const pct = m.maxHp ? clamp(m.hp / m.maxHp * 100, 0, 100) : 0;
+    return '<div class="party-frame"><span class="pf-map">' + esc(mapDef(m.map).name) + '</span>' +
+      '<div class="pf-name">' + (party.leaderId === m.id ? '👑 ' : '') + esc(m.name) + ' Lv.' + m.level + '</div>' +
+      '<div class="pf-hp"><div style="width:' + pct + '%"></div></div></div>';
+  }).join('');
+}
+function hidePartyInvite() {
+  $('partyInvite').classList.add('hidden');
+  partyInviteFromId = null;
+  clearTimeout(partyInviteTimer);
+}
+function showPartyInvite(msg) {
+  partyInviteFromId = msg.fromId;
+  $('partyInviteText').textContent = '🤝 ' + msg.fromName + '（Lv.' + (msg.level || 1) + ' ' +
+    jobName({ job: msg.job }) + '）邀請你加入隊伍';
+  $('partyInvite').classList.remove('hidden');
+  clearTimeout(partyInviteTimer);
+  partyInviteTimer = setTimeout(hidePartyInvite, msg.expiresInMs || 30000); // 30 秒自動消失
+  toast('🤝 收到組隊邀請');
+}
+$('partyInviteAccept').addEventListener('click', () => {
+  if (partyInviteFromId != null) wsSend({ type: 'party_accept', fromId: partyInviteFromId });
+  hidePartyInvite();
+});
+$('partyInviteDecline').addEventListener('click', () => {
+  if (partyInviteFromId != null) wsSend({ type: 'party_decline', fromId: partyInviteFromId });
+  hidePartyInvite();
 });
 
 /* ---------------- Canvas / 世界渲染 ---------------- */
@@ -1261,7 +1324,8 @@ function drawPlayerEntity(p, now, isMe) {
     hairStyle: p.hairStyle || 0, hairColor: p.hairColor || HAIR_COLORS[1],
     job: p.job || 'novice', facing: isMe ? facing : 1, walk, secondJob: !!p.secondJob
   });
-  nameTag(p.x, p.y - 92, (isMe ? '▼ ' : '') + p.name, isMe ? '#ffe27a' : '#6db3ff',
+  nameTag(p.x, p.y - 92, (isMe ? '▼ ' : '') + p.name,
+    isMe ? '#ffe27a' : (isPartyMember(p.id) ? '#7be495' : '#6db3ff'),
     'Lv.' + (p.level || 1) + ' ' + jobName({ job: p.job, secondJob: p.secondJob }));
   if (p.maxHp) hpBar(p.x, p.y - 76, 48, p.hp / p.maxHp, '#3fae4d');
   const b = bubbles[p.name];
@@ -1715,7 +1779,7 @@ function chainProgress() {
 const PANELS = [
   ['character', '🧑 角色'], ['bag', '🎒 背包'], ['shop', '🛒 商店'], ['refine', '🔨 精煉'],
   ['card', '🃏 卡片'], ['quest', '📜 任務'], ['warehouse', '🏦 倉庫'], ['map', '🗺️ 地圖'],
-  ['online', '👥 在線'], ['settings', '⚙️ 設定']
+  ['party', '🤝 隊伍'], ['online', '👥 在線'], ['settings', '⚙️ 設定']
 ];
 let whTab = 'personal';
 function openPanel(tab) {
@@ -1743,7 +1807,7 @@ function renderPanel() {
   const renderers = {
     character: panelCharacter, bag: panelBag, shop: panelShop, refine: panelRefine,
     card: panelCard, quest: panelQuest, warehouse: panelWarehouse, map: panelMap,
-    online: panelOnline, settings: panelSettings
+    party: panelParty, online: panelOnline, settings: panelSettings
   };
   body.innerHTML = (renderers[panelTab] || panelCharacter)();
   bindPanelEvents(body);
@@ -1995,10 +2059,63 @@ function panelOnline() {
     '<div class="sub">Lv.' + char.level + ' ' + esc(jobName(char)) + '　📍 ' + esc(mapDef(char.map).name) + '</div></div></div>';
   if (!players.length) html += '<p class="muted">目前沒有其他玩家在線，邀請朋友一起來玩吧！</p>';
   players.forEach((p) => {
-    html += '<div class="list-row"><div class="grow"><b style="color:#6db3ff">' + esc(p.name) + '</b>' +
+    const mate = isPartyMember(p.id);
+    html += '<div class="list-row"><div class="grow"><b style="color:' + (mate ? '#7be495' : '#6db3ff') + '">' + esc(p.name) + '</b>' +
+      (mate ? '<span class="tag party">隊友</span>' : (p.partyId ? '<span class="tag">已組隊</span>' : '')) +
       '<div class="sub">Lv.' + (p.level || 1) + ' ' + esc(jobName({ job: p.job, secondJob: p.secondJob })) +
-      '　📍 ' + esc(mapDef(p.map).name) + '</div></div></div>';
+      '　📍 ' + esc(mapDef(p.map).name) + '</div></div>' +
+      (!mate && !p.partyId ? '<button class="btn small primary" data-action="party-invite" data-id="' + p.id + '">邀請組隊</button>' : '') +
+      '</div>';
   });
+  return html;
+}
+
+function panelParty() {
+  let html = '';
+  if (!wsOpen) html += '<p>🟠 目前離線/重連中，組隊需要連上伺服器。</p>';
+  if (!party) {
+    html += '<p>🤝 你還沒有隊伍。邀請在線玩家組隊（上限 5 人），同地圖隊友可分享 50% 經驗，還能用隊伍聊天。</p>';
+    if (!players.length) html += '<p class="muted">目前沒有其他玩家在線，邀請朋友一起來玩吧！</p>';
+    players.forEach((p) => {
+      html += '<div class="list-row"><div class="grow"><b style="color:#6db3ff">' + esc(p.name) + '</b>' +
+        (p.partyId ? '<span class="tag">已組隊</span>' : '') +
+        '<div class="sub">Lv.' + (p.level || 1) + ' ' + esc(jobName({ job: p.job, secondJob: p.secondJob })) +
+        '　📍 ' + esc(mapDef(p.map).name) + '</div></div>' +
+        (p.partyId ? '' : '<button class="btn small primary" data-action="party-invite" data-id="' + p.id + '">邀請組隊</button>') +
+        '</div>';
+    });
+    return html;
+  }
+  const iAmLeader = party.leaderId === playerId;
+  html += '<h3 class="section-title">🤝 我的隊伍（' + party.members.length + '/5 人）</h3>';
+  party.members.forEach((m) => {
+    const pct = m.maxHp ? clamp(m.hp / m.maxHp * 100, 0, 100) : 0;
+    const sameMap = m.map === char.map;
+    html += '<div class="list-row"><div class="grow"><b style="color:#7be495">' +
+      (party.leaderId === m.id ? '👑 ' : '') + esc(m.name) + '</b>' +
+      (m.id === playerId ? '<span class="tag gold">你</span>' : '') +
+      '<span class="tag' + (sameMap ? ' party' : '') + '">' + (sameMap ? '同地圖' : '不同地圖') + '</span>' +
+      '<div class="sub">Lv.' + m.level + ' ' + esc(jobName({ job: m.job })) + '　📍 ' + esc(mapDef(m.map).name) +
+      '　HP ' + m.hp + '/' + m.maxHp + '</div>' +
+      '<div class="party-hp"><div style="width:' + pct + '%"></div></div></div>' +
+      (iAmLeader && m.id !== playerId
+        ? '<button class="btn small" data-action="party-kick" data-id="' + m.id + '" data-name="' + esc(m.name) + '">踢出</button>' : '') +
+      '</div>';
+  });
+  html += '<p class="muted">同地圖隊友打怪時，非貢獻隊員可分享 50% 經驗（任務進度也算）。聊天可切換到「🤝 隊伍」頻道。</p>';
+  if (party.members.length < 5) {
+    const candidates = players.filter((p) => !isPartyMember(p.id) && !p.partyId);
+    if (candidates.length) {
+      html += '<h3 class="section-title">邀請更多玩家</h3>';
+      candidates.forEach((p) => {
+        html += '<div class="list-row"><div class="grow"><b style="color:#6db3ff">' + esc(p.name) + '</b>' +
+          '<div class="sub">Lv.' + (p.level || 1) + ' ' + esc(jobName({ job: p.job, secondJob: p.secondJob })) +
+          '　📍 ' + esc(mapDef(p.map).name) + '</div></div>' +
+          '<button class="btn small primary" data-action="party-invite" data-id="' + p.id + '">邀請組隊</button></div>';
+      });
+    }
+  }
+  html += '<div class="row"><button class="btn" data-action="party-leave">離開隊伍</button></div>';
   return html;
 }
 
@@ -2216,6 +2333,17 @@ function handleAction(d) {
       break;
     }
     case 'travel': travelTo(d.map); return; // travelTo 已關面板
+    case 'party-invite':
+      if (!wsSend({ type: 'party_invite', targetId: +d.id })) toast('目前離線，無法邀請組隊');
+      break;
+    case 'party-kick':
+      if (confirm('確定要把「' + (d.name || '隊員') + '」踢出隊伍嗎？')) {
+        wsSend({ type: 'party_kick', targetId: +d.id });
+      }
+      break;
+    case 'party-leave':
+      if (confirm('確定要離開隊伍嗎？')) wsSend({ type: 'party_leave' });
+      break;
     case 'wh-tab': whTab = d.t; break;
     case 'wh-in': {
       const wh = whTab === 'personal' ? char.warehouse : save.sharedWarehouse;

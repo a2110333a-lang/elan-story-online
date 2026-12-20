@@ -479,6 +479,12 @@ const monstersById = new Map(monsters.map((m) => [m.id, m]));
 
 const players = new Map(); // ws -> player
 let nextPlayerId = 1;
+
+// 組隊（記憶體狀態，伺服器重啟即解散）：上限 5 人，邀請 30 秒過期
+const PARTY_MAX = 5;
+const PARTY_INVITE_TTL_MS = 30000;
+const parties = new Map(); // partyId -> { id, leaderId, members:Set<playerId> }
+let nextPartyId = 1;
 const chatHistory = []; // { from, text, at }，保留最近 50 則
 
 function monsterSnapshot(mapId) {
@@ -500,6 +506,7 @@ function presenceOf(player) {
     y: Math.round(player.y),
     hp: player.hp,
     maxHp: player.maxHp,
+    partyId: player.partyId || null,
   };
 }
 
@@ -533,13 +540,83 @@ function broadcastMonsters() {
 }
 
 let presenceTimer = null;
+let lastPartyBroadcastAt = 0;
 function schedulePresenceBroadcast() {
   // move 訊息很頻繁，合併到每 100ms 最多廣播一次
   if (presenceTimer) return;
   presenceTimer = setTimeout(() => {
     presenceTimer = null;
     broadcastPresence();
+    // 隊員 HP/地圖/位置跟著 presence 更新，但 party_update 最多每秒送一次
+    const now = Date.now();
+    if (parties.size && now - lastPartyBroadcastAt >= 1000) {
+      lastPartyBroadcastAt = now;
+      for (const party of parties.values()) sendPartyUpdate(party);
+    }
   }, 100);
+}
+
+// ---------------------------------------------------------------------------
+// 組隊
+// ---------------------------------------------------------------------------
+function partyOf(player) {
+  return player && player.partyId ? parties.get(player.partyId) || null : null;
+}
+function partyPayload(party) {
+  if (!party) return null;
+  const members = [];
+  for (const id of party.members) {
+    const found = playerById(id);
+    if (!found || !found.player.joined) continue;
+    const m = found.player;
+    members.push({
+      id: m.id, name: m.name, level: m.level, job: m.job, map: m.map,
+      hp: Math.round(m.hp), maxHp: m.maxHp, x: Math.round(m.x), y: Math.round(m.y),
+    });
+  }
+  return { id: party.id, leaderId: party.leaderId, members };
+}
+function sendPartyUpdate(party) {
+  if (!party) return;
+  const payload = partyPayload(party);
+  for (const id of party.members) {
+    const found = playerById(id);
+    if (found) send(found.ws, { type: 'party_update', party: payload });
+  }
+}
+function sendSystem(ws, text) { send(ws, { type: 'system', text }); }
+
+// 離隊核心邏輯（主動離開/被踢/斷線共用）：隊長轉移、剩 1 人解散。
+// 離開者本人的提示訊息由呼叫端負責（斷線時不用送）。
+function leaveParty(player) {
+  const party = partyOf(player);
+  player.partyId = null;
+  if (!party) return null;
+  const wasLeader = party.leaderId === player.id;
+  party.members.delete(player.id);
+  if (party.members.size <= 1) {
+    // 剩 0 或 1 人：解散，剩下那位收到通知與 party:null
+    parties.delete(party.id);
+    for (const id of party.members) {
+      const found = playerById(id);
+      if (found) {
+        found.player.partyId = null;
+        sendSystem(found.ws, '🤝 隊伍人數不足，隊伍已解散。');
+        send(found.ws, { type: 'party_update', party: null });
+      }
+    }
+    return null;
+  }
+  if (wasLeader) {
+    party.leaderId = party.members.values().next().value; // 最早加入者接任
+    const leader = playerById(party.leaderId);
+    for (const id of party.members) {
+      const found = playerById(id);
+      if (found) sendSystem(found.ws, `👑 隊長離隊，由 ${leader ? leader.player.name : '隊員'} 接任隊長。`);
+    }
+  }
+  sendPartyUpdate(party);
+  return party;
 }
 
 function clampNumber(value, min, max, fallback) {
@@ -590,7 +667,8 @@ function killMonster(monster) {
   monster.respawnAt = Date.now() + (def.boss ? 120000 : def.elite ? 60000 : 5000);
   monster.targetPlayerId = null;
 
-  const contributors = [...monster.contributions.values()];
+  const contributorEntries = [...monster.contributions.entries()]; // [playerId, {damage,ws,name}]
+  const contributors = contributorEntries.map(([, c]) => c);
   const totalDamage = contributors.reduce((sum, c) => sum + c.damage, 0) || 1;
   const killerNames = [];
   for (const c of contributors) {
@@ -603,6 +681,30 @@ function killMonster(monster) {
       item: rollDrop(def),
       monsterName: def.name,
     });
+  }
+  // 組隊經驗分享：貢獻者的同隊隊員（同地圖、存活、非貢獻者）得 50% 經驗，
+  // 每人只領一次；附 partyShare 讓前端任務進度也能計算。
+  const contributorIds = new Set(contributorEntries.map(([id]) => id));
+  const sharedTo = new Set();
+  for (const [contributorId] of contributorEntries) {
+    const found = playerById(contributorId);
+    const party = found ? partyOf(found.player) : null;
+    if (!party) continue;
+    for (const memberId of party.members) {
+      if (contributorIds.has(memberId) || sharedTo.has(memberId)) continue;
+      const member = playerById(memberId);
+      if (!member || !member.player.joined) continue;
+      if (member.player.map !== monster.map || member.player.hp <= 0) continue;
+      sharedTo.add(memberId);
+      send(member.ws, {
+        type: 'reward',
+        exp: Math.round(def.exp * 0.5),
+        zeny: 0,
+        item: null,
+        monsterName: def.name,
+        partyShare: true,
+      });
+    }
   }
   monster.contributions.clear();
 
@@ -710,6 +812,8 @@ wss.on('connection', (ws, req) => {
     atk: 10,
     matk: 0,
     def: 0,
+    partyId: null,
+    partyInvites: new Map(), // fromId -> expiresAt（同一人重複邀請覆蓋）
   };
   players.set(ws, player);
 
@@ -737,7 +841,9 @@ wss.on('connection', (ws, req) => {
           players: presenceList(),
           monsters: monsterSnapshot(player.map),
           chat: chatHistory.slice(-CHAT_HISTORY_MAX),
+          party: partyPayload(partyOf(player)),
         });
+        if (partyOf(player)) sendPartyUpdate(partyOf(player));
         if (firstJoin) {
           broadcast({ type: 'system', text: `${player.name} 進入了艾爾蘭大陸。` }, (p) => p.id !== player.id);
         }
@@ -765,12 +871,114 @@ wss.on('connection', (ws, req) => {
         if (!player.joined) return;
         const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 200) : '';
         if (!text) return;
-        const entry = { from: player.name, text, at: Date.now() };
+        if (msg.channel === 'party') {
+          const party = partyOf(player);
+          if (!party) { sendSystem(ws, '🤝 你還沒有隊伍，先邀請朋友組隊吧！'); break; }
+          const entry = { from: player.name, text, at: Date.now(), channel: 'party' };
+          for (const id of party.members) {
+            const found = playerById(id);
+            if (found) send(found.ws, { type: 'chat', ...entry });
+          }
+          break;
+        }
+        const entry = { from: player.name, text, at: Date.now(), channel: 'world' };
         chatHistory.push(entry);
         if (chatHistory.length > CHAT_HISTORY_MAX) {
           chatHistory.splice(0, chatHistory.length - CHAT_HISTORY_MAX);
         }
         broadcast({ type: 'chat', ...entry });
+        break;
+      }
+
+      case 'party_invite': {
+        if (!player.joined) return;
+        const target = playerById(Number(msg.targetId));
+        if (!target || !target.player.joined) { sendSystem(ws, '🤝 對方不在線，無法邀請。'); break; }
+        if (target.player.id === player.id) { sendSystem(ws, '🤝 不能邀請自己組隊。'); break; }
+        if (target.player.partyId) { sendSystem(ws, `🤝 ${target.player.name} 已經有隊伍了。`); break; }
+        const myParty = partyOf(player);
+        if (myParty && myParty.members.size >= PARTY_MAX) { sendSystem(ws, `🤝 隊伍已滿（上限 ${PARTY_MAX} 人）。`); break; }
+        target.player.partyInvites.set(player.id, Date.now() + PARTY_INVITE_TTL_MS);
+        send(target.ws, {
+          type: 'party_invite', fromId: player.id, fromName: player.name,
+          level: player.level, job: player.job, expiresInMs: PARTY_INVITE_TTL_MS,
+        });
+        sendSystem(ws, `🤝 已邀請 ${target.player.name} 加入隊伍，等待對方回應…`);
+        break;
+      }
+
+      case 'party_accept': {
+        if (!player.joined) return;
+        const fromId = Number(msg.fromId);
+        const expiresAt = player.partyInvites.get(fromId);
+        player.partyInvites.delete(fromId);
+        if (!expiresAt || Date.now() > expiresAt) { sendSystem(ws, '🤝 這個組隊邀請已過期。'); break; }
+        const inviter = playerById(fromId);
+        if (!inviter || !inviter.player.joined) { sendSystem(ws, '🤝 邀請者已離線。'); break; }
+        if (player.partyId) { sendSystem(ws, '🤝 你已經有隊伍了。'); break; }
+        let party = partyOf(inviter.player);
+        if (party && party.members.size >= PARTY_MAX) { sendSystem(ws, `🤝 對方隊伍已滿（上限 ${PARTY_MAX} 人）。`); break; }
+        if (!party) {
+          party = { id: nextPartyId++, leaderId: inviter.player.id, members: new Set([inviter.player.id]) };
+          parties.set(party.id, party);
+          inviter.player.partyId = party.id;
+        }
+        party.members.add(player.id);
+        player.partyId = party.id;
+        player.partyInvites.clear();
+        for (const id of party.members) {
+          const found = playerById(id);
+          if (found) sendSystem(found.ws, `🤝 ${player.name} 加入了隊伍！（${party.members.size}/${PARTY_MAX} 人）`);
+        }
+        sendPartyUpdate(party);
+        broadcastPresence();
+        break;
+      }
+
+      case 'party_decline': {
+        const fromId = Number(msg.fromId);
+        player.partyInvites.delete(fromId);
+        const inviter = playerById(fromId);
+        if (inviter && inviter.player.joined) sendSystem(inviter.ws, `🤝 ${player.name} 拒絕了組隊邀請。`);
+        break;
+      }
+
+      case 'party_leave': {
+        if (!player.joined) return;
+        const party = partyOf(player);
+        if (!party) { sendSystem(ws, '🤝 你目前沒有隊伍。'); break; }
+        leaveParty(player);
+        sendSystem(ws, '🤝 你已離開隊伍。');
+        send(ws, { type: 'party_update', party: null });
+        if (parties.has(party.id)) {
+          for (const id of party.members) {
+            const found = playerById(id);
+            if (found) sendSystem(found.ws, `🤝 ${player.name} 離開了隊伍。`);
+          }
+        }
+        broadcastPresence();
+        break;
+      }
+
+      case 'party_kick': {
+        if (!player.joined) return;
+        const party = partyOf(player);
+        if (!party) { sendSystem(ws, '🤝 你目前沒有隊伍。'); break; }
+        if (party.leaderId !== player.id) { sendSystem(ws, '🤝 只有隊長可以踢人。'); break; }
+        const target = playerById(Number(msg.targetId));
+        if (!target || target.player.id === player.id || !party.members.has(target.player.id)) {
+          sendSystem(ws, '🤝 找不到這位隊員。'); break;
+        }
+        leaveParty(target.player);
+        sendSystem(target.ws, '🤝 你已被隊長移出隊伍。');
+        send(target.ws, { type: 'party_update', party: null });
+        if (parties.has(party.id)) {
+          for (const id of party.members) {
+            const found = playerById(id);
+            if (found) sendSystem(found.ws, `🤝 ${target.player.name} 已被移出隊伍。`);
+          }
+        }
+        broadcastPresence();
         break;
       }
 
@@ -781,6 +989,7 @@ wss.on('connection', (ws, req) => {
 
   const cleanup = () => {
     if (!players.has(ws)) return;
+    leaveParty(player); // 斷線自動離隊（隊長轉移/人數不足解散）
     players.delete(ws);
     for (const monster of monsters) {
       if (monster.targetPlayerId === player.id) monster.targetPlayerId = null;
