@@ -135,7 +135,8 @@ function newCharacter(name, hairStyle, hairColor) {
     settings: { autoHpPct: 80, autoSpPct: 30, autoBlue: true, targetMonsters: [], autoSkills: {} },
     quest: null, chainStep: 0, chainCount: 0,
     storyStep: 0, storyCount: 0, storyIntroSeen: false,
-    warehouse: { items: [], zeny: 0 }, lastSeen: Date.now(), kills: 0
+    warehouse: { items: [], zeny: 0 }, lastSeen: Date.now(), kills: 0,
+    offlineAuto: null, offlineReport: null
   };
 }
 function normalizeSave(s) {
@@ -156,6 +157,8 @@ function normalizeSave(s) {
     c.storyStep = Number.isInteger(c.storyStep) ? Math.min(10, Math.max(0, c.storyStep)) : 0;
     c.storyCount = Number.isInteger(c.storyCount) && c.storyCount > 0 ? c.storyCount : 0;
     c.storyIntroSeen = !!c.storyIntroSeen;
+    c.offlineAuto = (c.offlineAuto && typeof c.offlineAuto === 'object') ? c.offlineAuto : null;
+    c.offlineReport = (c.offlineReport && typeof c.offlineReport === 'object') ? c.offlineReport : null;
   });
   if (typeof s.activeSlot !== 'number' || s.activeSlot < 0 || s.activeSlot > 5) s.activeSlot = 0;
   s.sharedWarehouse = Object.assign({ items: [], zeny: 0 }, s.sharedWarehouse || {});
@@ -167,20 +170,43 @@ function normalizeSave(s) {
 /* 存檔保險：本機備份 + 失敗重試 + 登入過期提示。
    （舊版 putSave 不看回應狀態，token 失效/離線時靜默失敗，玩家以為有存檔其實沒有。） */
 let saveRetryTimer = null, saveFailNotifiedAt = 0;
+// 只有成功讀到伺服器存檔（或本機備份）後才允許寫入，避免讀取失敗時的空存檔覆蓋真進度。
+let saveLoaded = false;
 function backupSaveLocal() {
-  if (!save || !username) return;
-  try { localStorage.setItem('elan_save_backup_' + username, JSON.stringify(save)); } catch (e) { /* 忽略 */ }
+  if (!save || !username || !saveLoaded) return;
+  try {
+    const key = 'elan_save_backup_' + username;
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const old = JSON.parse(raw);
+      const oldChars = old && Array.isArray(old.characters) ? old.characters.filter(Boolean).length : 0;
+      const newChars = Array.isArray(save.characters) ? save.characters.filter(Boolean).length : 0;
+      // 空存檔或較舊的存檔永遠不能覆蓋已有角色的備份。
+      if (newChars === 0 && oldChars > 0) return;
+      if ((old.savedAt || 0) > (save.savedAt || 0)) return;
+    }
+    localStorage.setItem(key, JSON.stringify(save));
+  } catch (e) { /* 忽略 */ }
+}
+// 開著自動戰鬥（野外）時持續更新離線打怪旗標，startedAt 約等於最後在線時刻；
+// 關頁面後伺服器依此結算離線收益（上限 8 小時）。
+function touchOfflineAuto() {
+  if (!char) return;
+  if (autoBattle && char.map !== 'town' && char.hp > 0) {
+    char.offlineAuto = { on: true, map: char.map, startedAt: Date.now() };
+  }
 }
 function scheduleSave() {
-  if (!save || !token) return;
+  if (!save || !token || !saveLoaded) return;
   if (char) char.lastSeen = Date.now();
+  touchOfflineAuto();
   save.savedAt = Date.now();
   backupSaveLocal();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(putSave, 800);
 }
 async function putSave() {
-  if (!save || !token) return;
+  if (!save || !token || !saveLoaded) return;
   backupSaveLocal();
   try {
     const res = await fetch('/api/save', {
@@ -188,6 +214,12 @@ async function putSave() {
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify({ save }), keepalive: true
     });
+    if (res.status === 401) {
+      // 登入失效時重試也沒用：進度留在本機備份，重新登入後 loadSave 會自動還原並同步。
+      clearTimeout(saveRetryTimer); saveRetryTimer = null;
+      if (typeof toast === 'function') toast('⚠️ 登入已過期，進度已備份在本機，請重新登入後繼續');
+      return;
+    }
     if (!res.ok) throw new Error('save http ' + res.status);
     clearTimeout(saveRetryTimer); saveRetryTimer = null;
   } catch (e) {
@@ -201,8 +233,9 @@ async function putSave() {
   }
 }
 function flushSave() {
-  if (!save || !token) return;
+  if (!save || !token || !saveLoaded) return;
   if (char) char.lastSeen = Date.now();
+  touchOfflineAuto();
   save.savedAt = Date.now();
   backupSaveLocal();
   putSave();
@@ -282,20 +315,47 @@ async function loadData() {
   } catch (e) { /* 用容錯預設資料，遊戲仍可開啟 */ }
 }
 async function loadSave(onSlow) {
-  const { ok, status, data } = await apiFetch('/api/save', { headers: { Authorization: 'Bearer ' + token } }, onSlow);
-  if (status === 401) throw new Error('登入已過期，請重新登入');
-  if (!ok) throw new Error((data && data.error) || '讀取存檔失敗');
-  save = normalizeSave(data ? data.save : null);
+  saveLoaded = false;
+  let lastErr = null;
+  // 伺服器喚醒/重新部署時讀取可能暫時失敗，先重試，不要直接當成沒有存檔。
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const { ok, status, data } = await apiFetch('/api/save', { headers: { Authorization: 'Bearer ' + token } }, onSlow);
+      if (status === 401) throw new Error('登入已過期，請重新登入');
+      if (!ok) throw new Error((data && data.error) || '讀取存檔失敗');
+      save = normalizeSave(data ? data.save : null);
+      saveLoaded = true;
+      try {
+        const raw = username && localStorage.getItem('elan_save_backup_' + username);
+        if (raw) {
+          const local = normalizeSave(JSON.parse(raw));
+          if ((local.savedAt || 0) > (save.savedAt || 0)) {
+            save = local;
+            setTimeout(() => { scheduleSave(); if (typeof toast === 'function') toast('💾 已還原本機備份的進度'); }, 500);
+          }
+        }
+      } catch (e) { /* 備份損壞就用伺服器存檔 */ }
+      return;
+    } catch (e) {
+      if (/過期/.test(e.message)) throw e;
+      lastErr = e;
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 2500));
+    }
+  }
+  // 伺服器讀不到時改用本機備份；連備份都沒有就擋下，絕不用空存檔進入遊戲覆蓋進度。
   try {
     const raw = username && localStorage.getItem('elan_save_backup_' + username);
     if (raw) {
       const local = normalizeSave(JSON.parse(raw));
-      if ((local.savedAt || 0) > (save.savedAt || 0)) {
+      if (local.characters.some(Boolean)) {
         save = local;
-        setTimeout(() => { scheduleSave(); if (typeof toast === 'function') toast('💾 已還原本機備份的進度'); }, 500);
+        saveLoaded = true;
+        setTimeout(() => { scheduleSave(); if (typeof toast === 'function') toast('⚠️ 伺服器存檔讀取失敗，先用本機備份進度，連線恢復會自動同步'); }, 500);
+        return;
       }
     }
-  } catch (e) { /* 備份損壞就用伺服器存檔 */ }
+  } catch (e) { /* 備份損壞就往下擋 */ }
+  throw lastErr || new Error('讀取存檔失敗');
 }
 
 /* ---------------- 紙娃娃繪製 ---------------- */
@@ -968,15 +1028,20 @@ async function enterSelect() {
     await loadSave(() => { $('authStatus').textContent = '伺服器喚醒中，請稍候…'; });
   } catch (e) {
     if (/過期/.test(e.message)) { logout(); $('authError').textContent = e.message; return; }
-    save = normalizeSave(null);
-    $('selectStatus').textContent = '⚠️ 存檔讀取失敗，先以本機新存檔顯示：' + e.message;
+    // 讀不到存檔就停在登入頁保護進度，絕不用空存檔進入角色選擇（會覆蓋伺服器存檔）。
+    saveLoaded = false;
+    showScreen('authScreen');
+    $('authUser').value = username;
+    $('authStatus').textContent = '';
+    $('authError').textContent = '⚠️ 存檔讀取失敗，為了保護你的進度先不進入遊戲，請稍候幾秒重新登入。';
+    return;
   }
   $('selectUser').textContent = '👤 ' + username;
   showScreen('selectScreen');
   renderSlots();
 }
 function logout() {
-  token = ''; username = ''; save = null; char = null;
+  token = ''; username = ''; save = null; char = null; saveLoaded = false; inGame = false;
   localStorage.removeItem('elan_token'); localStorage.removeItem('elan_user');
   closeWs();
   showScreen('authScreen');
@@ -1083,6 +1148,7 @@ function startGame(slot) {
   if (char.hp <= 0) char.hp = derived.maxHp;
   if (char.sp < 0) char.sp = derived.maxSp;
   targetMonsterId = null; manualTargetId = null; moveTarget = null; autoBattle = false; autoMoveSuppress = false;
+  char.offlineAuto = null;
   party = null; renderPartyFrames(); hidePartyInvite();
   $('autoBtn').classList.remove('on');
   showScreen('gameScreen');
@@ -1097,6 +1163,28 @@ function startGame(slot) {
 }
 function offlineSettlement() {
   const now = Date.now();
+  if (char.offlineReport) {
+    char.lastSeen = now;
+    const r = char.offlineReport;
+    const hrs = Math.floor((r.minutes || 0) / 60), mins = (r.minutes || 0) % 60;
+    const itemCounts = {};
+    (r.items || []).forEach((n) => { itemCounts[n] = (itemCounts[n] || 0) + 1; });
+    const itemText = Object.keys(itemCounts).map((n) => n + (itemCounts[n] > 1 ? ' ×' + itemCounts[n] : '')).join('、');
+    $('offlineBody').innerHTML =
+      '<p>🤖 你離線期間，角色在<b>' + esc(mapDef(r.map || char.map).name) + '</b>自動打怪了約 <b>' +
+      (hrs ? hrs + ' 小時 ' : '') + mins + ' 分鐘</b>：</p>' +
+      '<div class="stat-grid">' +
+      '<div class="stat-cell"><span>擊殺</span><b>' + fmt(r.kills || 0) + ' 隻</b></div>' +
+      '<div class="stat-cell"><span>經驗值</span><b>+' + fmt(r.exp || 0) + '</b></div>' +
+      '<div class="stat-cell"><span>Zeny</span><b>+' + fmt(r.zeny || 0) + '</b></div>' +
+      '<div class="stat-cell"><span>藥水消耗</span><b>' + fmt(r.potionsUsed || 0) + ' 瓶</b></div></div>' +
+      (r.leveledTo > r.leveledFrom ? '<p>🎉 等級提升：Lv.' + r.leveledFrom + ' → Lv.' + r.leveledTo + '</p>' : '') +
+      (itemText ? '<p>🎁 掉落：' + esc(itemText) + '</p>' : '') +
+      (r.stoppedReason ? '<p class="muted">⏸ ' + esc(r.stoppedReason) + '</p>' : '');
+    $('offlineModal').classList.remove('hidden');
+    updateHud();
+    return;
+  }
   const elapsedMs = now - (char.lastSeen || now);
   char.lastSeen = now;
   if (elapsedMs < 5 * 60 * 1000) return;
@@ -1119,7 +1207,10 @@ function offlineSettlement() {
   $('offlineModal').classList.remove('hidden');
   updateHud(); scheduleSave();
 }
-$('offlineOk').addEventListener('click', () => $('offlineModal').classList.add('hidden'));
+$('offlineOk').addEventListener('click', () => {
+  $('offlineModal').classList.add('hidden');
+  if (char && char.offlineReport) { char.offlineReport = null; scheduleSave(); }
+});
 
 let toastTimer = null;
 function toast(text) {
@@ -1683,6 +1774,7 @@ function onDamage(amount, monsterName) {
   addFloater(char.x + rand(-10, 10), char.y - 82, '-' + reduced, '#ff6b6b', 19);
   if (char.hp <= 0) {
     char.hp = 0;
+    char.offlineAuto = null;
     autoBattle = false; autoMoveSuppress = false; targetMonsterId = null; manualTargetId = null; moveTarget = null;
     $('autoBtn').classList.remove('on');
     sfxDeath();
@@ -2237,13 +2329,18 @@ function setAutoBattle(on) {
   autoStandbyAt = 0;
   if (autoBattle) {
     moveTarget = null; autoMoveSuppress = false;
+    if (char && char.map !== 'town') {
+      char.offlineAuto = { on: true, map: char.map, startedAt: Date.now() };
+    } else if (char) char.offlineAuto = null;
     const wanted = (char && char.settings.targetMonsters) || [];
     const names = wanted.map((id) => { const d = monsterDef(id); return d ? d.name : id; });
     toast(names.length ? '🤖 自動戰鬥開啟：只打「' + names.join('、') + '」' : '🤖 自動戰鬥開啟');
   } else {
     targetMonsterId = null; manualTargetId = null; autoMoveSuppress = false;
+    if (char) char.offlineAuto = null;
     toast('自動戰鬥關閉');
   }
+  scheduleSave();
   updateHud();
 }
 $('autoBtn').addEventListener('click', () => setAutoBattle(!autoBattle));
@@ -3323,6 +3420,7 @@ function panelSettings() {
   html += '<div class="switch-row"><span>自動喝藍水</span><input type="checkbox" id="setAutoBlue"' + (s.autoBlue !== false ? ' checked' : '') + '></div>' +
     '<div class="switch-row"><span>SP ≤ <b id="spPctLabel">' + s.autoSpPct + '%</b> 自動喝藍水</span></div>' +
     '<input type="range" id="setSpPct" min="5" max="90" step="5" value="' + s.autoSpPct + '">';
+  html += '<p class="muted">🤖 開著自動戰鬥離線（關掉網頁），伺服器會繼續幫你打怪，上限 8 小時，下次上線結算收益；藥水用完會自動回小鎮，不會死亡。</p>';
   html += '<h3 class="section-title">🎯 自動戰鬥指定怪物（不勾 = 全部，避開 MVP/精英與等級高於你 +4 的怪）</h3>';
   DATA.maps.forEach((m) => {
     const mobs = DATA.monsters.filter((d) => d.map === m.id);
@@ -3354,6 +3452,8 @@ function panelSettings() {
 function travelTo(mapId) {
   if (!mapDef(mapId) || mapId === char.map) { closePanel(); return; }
   char.map = mapId;
+  if (mapId === 'town') char.offlineAuto = null;
+  else if (autoBattle) char.offlineAuto = { on: true, map: mapId, startedAt: Date.now() };
   char.x = WORLD().width / 2; char.y = WORLD().height / 2 + 120;
   targetMonsterId = null; manualTargetId = null; moveTarget = null; autoMoveSuppress = false; autoStandbyAt = 0;
   if (localMode) spawnLocalMonsters();

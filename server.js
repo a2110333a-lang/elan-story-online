@@ -331,7 +331,13 @@ async function handleApi(req, res, url) {
     const auth = authFromRequest(req);
     if (!auth) return sendJson(res, 401, { error: '未登入或 token 已過期。' });
     if (req.method === 'GET') {
-      return sendJson(res, 200, { save: await getSave(auth.sub) });
+      const save = await getSave(auth.sub);
+      // 離線自動打怪結算：套用收益並存回，savedAt 更新避免本機舊備份覆蓋結算結果
+      if (save && settleOfflineAuto(save, Date.now())) {
+        save.savedAt = Date.now();
+        await putSave(auth.sub, save);
+      }
+      return sendJson(res, 200, { save });
     }
     const body = await readJsonBody(req);
     if (!body || typeof body.save !== 'object' || body.save === null || Array.isArray(body.save)) {
@@ -686,6 +692,216 @@ function rollDrop(def) {
     return { name: def.drop.name, type: def.drop.type, atk: def.drop.atk || 0, def: def.drop.def || 0 };
   }
   return null;
+}
+
+
+// ---------------------------------------------------------------------------
+// 伺服器離線自動打怪結算
+// Render 免費版閒置會休眠，無法整夜 tick；改為玩家回來讀存檔（GET /api/save）
+// 時，依離線時長與角色能力在伺服器模擬擊殺並直接套用到存檔，附結算報告。
+// 客戶端開著自動戰鬥時會持續 heartbeat 更新 offlineAuto.startedAt（約等於離線時刻），
+// 結算後清除旗標確保只領一次；存檔本為客戶端回報，偽造 startedAt 屬既知防作弊限制。
+// ---------------------------------------------------------------------------
+const OFFLINE_AUTO_MAX_SEC = 8 * 3600;
+const OFFLINE_AUTO_MIN_SEC = 60;
+const OFFLINE_INVENTORY_CAP = 60;
+// 與前端 CHAIN / STORY 目標一致（只複刻進度推進需要的欄位）
+const OFFLINE_CHAIN = [
+  { type: 'kill', map: 'plains', need: 5 }, { type: 'kill', map: 'forest', need: 8 },
+  { type: 'kill', map: 'ruins', need: 8 }, { type: 'level', need: 20 },
+  { type: 'kill', map: 'canyon', need: 10 }, { type: 'kill', map: 'snow', need: 10 },
+  { type: 'boss', need: 1 },
+];
+const OFFLINE_STORY = [
+  { type: 'talk', need: 1 }, { type: 'killMap', map: 'plains', need: 5 },
+  { type: 'killDef', defId: 'bee', need: 3 }, { type: 'killMap', map: 'forest', need: 8 },
+  { type: 'killDef', defId: 'venom_spider', need: 3 }, { type: 'killMap', map: 'ruins', need: 8 },
+  { type: 'killDef', defId: 'ruin_guardian', need: 1 }, { type: 'killMap', map: 'canyon', need: 8 },
+  { type: 'killMap', map: 'snow', need: 8 }, { type: 'killDef', defId: 'snow_queen', need: 1 },
+];
+const expNeedSim = (lv) => Math.round(60 * Math.pow(lv, 1.55));
+const jobExpNeedSim = (lv) => Math.round(40 * Math.pow(lv, 1.45));
+const clampSim = (v, a, b) => Math.max(a, Math.min(b, v));
+const numSim = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
+
+// 比照前端 calcDerived（不含 buff；前端 job statBonus 未套用到六圍，這裡同步）
+function derivedFromChar(c) {
+  const st = Object.assign({ str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 }, c.stats || {});
+  const inv = Array.isArray(c.inventory) ? c.inventory : [];
+  const eq = c.equipped || {};
+  const weapon = inv.find((i) => i && i.uid === eq.weapon) || null;
+  const armor = inv.find((i) => i && i.uid === eq.armor) || null;
+  const itemAtk = (it) => (it ? Math.round((it.atk || 0) * (1 + (it.refine || 0) * 0.12) + (it.card && it.card.atk ? it.card.atk : 0)) : 0);
+  const itemDef = (it) => (it ? Math.round((it.def || 0) * (1 + (it.refine || 0) * 0.12) + (it.card && it.card.def ? it.card.def : 0)) : 0);
+  const level = Math.max(1, Math.floor(numSim(c.level, 1)));
+  const maxHp = Math.round(120 + level * 22 + st.vit * 14 + ((c.job === 'swordsman' || c.job === 'swordman') ? level * 8 : 0));
+  const maxSp = Math.round(50 + level * 7 + st.int * 9);
+  const atk = Math.round(12 + st.str * 2.2 + st.dex * 0.6 + level * 1.5 + itemAtk(weapon));
+  const matk = Math.round(12 + st.int * 2.8 + level * 1.5 + itemAtk(weapon) * 0.6);
+  const def = Math.round(st.vit * 0.7 + itemDef(armor) + itemDef(weapon) * 0.2);
+  const range = (c.job === 'archer' || c.job === 'mage') ? 260 : 78;
+  const atkInterval = clampSim(950 - st.agi * 12, 380, 950);
+  return { maxHp, maxSp, atk, matk, def, range, atkInterval };
+}
+
+function gainExpSim(c, amount) {
+  c.exp = numSim(c.exp, 0) + amount;
+  c.jobExp = numSim(c.jobExp, 0) + Math.round(amount * 0.7);
+  c.level = Math.max(1, Math.floor(numSim(c.level, 1)));
+  c.jobLevel = Math.max(1, Math.floor(numSim(c.jobLevel, 1)));
+  let leveled = false;
+  while (c.exp >= expNeedSim(c.level)) {
+    c.exp -= expNeedSim(c.level);
+    c.level++; c.points = numSim(c.points, 0) + 3; leveled = true;
+  }
+  while (c.jobLevel < 50 && c.jobExp >= jobExpNeedSim(c.jobLevel)) {
+    c.jobExp -= jobExpNeedSim(c.jobLevel);
+    c.jobLevel++;
+  }
+  return leveled;
+}
+
+function questProgressSim(c, def) {
+  if (c.quest && def && c.quest.defId === def.id && c.quest.count < c.quest.need) c.quest.count++;
+  const step = OFFLINE_CHAIN[c.chainStep || 0];
+  if (step && def) {
+    if (step.type === 'kill' && def.map === step.map && (c.chainCount || 0) < step.need) c.chainCount = (c.chainCount || 0) + 1;
+    if (step.type === 'boss' && (def.boss || def.elite) && (c.chainCount || 0) < step.need) c.chainCount = (c.chainCount || 0) + 1;
+  }
+  const ch = OFFLINE_STORY[c.storyStep || 0];
+  if (ch && def && ch.type !== 'talk' && (c.storyCount || 0) < ch.need) {
+    const match = ch.type === 'killDef' ? def.id === ch.defId : def.map === ch.map;
+    if (match) c.storyCount = (c.storyCount || 0) + 1;
+  }
+}
+
+function simulateOfflineAuto(c, now) {
+  const flag = c.offlineAuto;
+  if (!flag || !flag.on) return null;
+  const startedAt = numSim(flag.startedAt, 0);
+  // 異常時間（未來/無效）直接清除旗標，不給收益也不留報告
+  if (!startedAt || startedAt > now + 60000) { c.offlineAuto = null; return null; }
+  const elapsedSec = Math.floor((now - startedAt) / 1000);
+  if (elapsedSec < OFFLINE_AUTO_MIN_SEC) return null; // 太短先不結算，旗標保留
+  c.offlineAuto = null; // 先清除，確保只結算一次
+  const cappedSec = Math.min(elapsedSec, OFFLINE_AUTO_MAX_SEC);
+  const map = typeof flag.map === 'string' ? flag.map : c.map;
+  const report = {
+    minutes: 0, kills: 0, exp: 0, zeny: 0, items: [], potionsUsed: 0,
+    leveledFrom: Math.max(1, Math.floor(numSim(c.level, 1))),
+    leveledTo: Math.max(1, Math.floor(numSim(c.level, 1))),
+    stoppedReason: null, map,
+  };
+  if (map === 'town' || !data.maps.some((m) => m.id === map)) {
+    report.minutes = Math.round(cappedSec / 60);
+    report.stoppedReason = '小鎮沒有怪物，離線期間沒有打怪收益';
+    c.offlineReport = report;
+    return report;
+  }
+  c.settings = Object.assign({ autoHpPct: 80, targetMonsters: [] }, c.settings || {});
+  c.potions = Object.assign({ red: 0, orange: 0, blue: 0 }, c.potions || {});
+  if (!Array.isArray(c.inventory)) c.inventory = [];
+  let derived = derivedFromChar(c);
+  c.hp = clampSim(numSim(c.hp, derived.maxHp), 1, derived.maxHp);
+  c.sp = clampSim(numSim(c.sp, derived.maxSp), 0, derived.maxSp);
+  const wanted = Array.isArray(c.settings.targetMonsters) ? c.settings.targetMonsters : [];
+  const autoHpPct = clampSim(numSim(c.settings.autoHpPct, 80), 10, 95);
+  let remaining = cappedSec;
+  let overflowDrops = 0;
+
+  const drinkPotion = () => {
+    if (c.potions.red > 0) { c.potions.red--; c.hp = clampSim(c.hp + derived.maxHp * 0.3, 0, derived.maxHp); }
+    else if (c.potions.orange > 0) { c.potions.orange--; c.hp = clampSim(c.hp + derived.maxHp * 0.6, 0, derived.maxHp); }
+    else return false;
+    report.potionsUsed++;
+    return true;
+  };
+  const drinkUntilSafe = () => {
+    let guard = 0;
+    while (c.hp / derived.maxHp * 100 <= autoHpPct && guard++ < 10) {
+      if (!drinkPotion()) break;
+    }
+  };
+
+  while (remaining > 0 && report.kills < 20000) {
+    const eligible = data.monsters.filter((d) => d.map === map && (wanted.length
+      ? wanted.includes(d.id)
+      : !d.boss && !d.elite && d.level <= c.level + 4));
+    if (!eligible.length) { report.stoppedReason = '目前地圖沒有適合自動戰鬥的怪物'; break; }
+    const def = eligible[Math.floor(Math.random() * eligible.length)];
+    // DPS：普攻傷害（伺服器減免公式 + 暴擊期望 1.06）× 自動技能係數 1.1 ÷ 攻速間隔
+    const base = (c.job === 'mage' || c.job === 'acolyte') ? derived.matk : derived.atk;
+    const dps = Math.max(1, base * 1.06 * 1.1 * 100 / (100 + (def.def || 0))) / (derived.atkInterval / 1000);
+    const killTime = def.hp / dps + 2; // +2 秒移動找怪
+    if (killTime > remaining) break;
+    // 受傷估算：怪物每 1.2 秒打一下（遠程職業被近身機會低，乘 0.3）
+    const hits = Math.max(0, Math.floor(killTime / 1.2)) * (derived.range > 100 ? 0.3 : 1);
+    const dmgTaken = Math.max(1, Math.round(def.atk * 100 / (100 + derived.def * 2.2))) * hits;
+    drinkUntilSafe();
+    if (c.hp - dmgTaken <= 0) {
+      // 打不過就先喝藥，藥喝完還是不行就停下回小鎮，絕不死亡
+      let guard = 0;
+      while (c.hp - dmgTaken <= 0 && guard++ < 10 && drinkPotion()) { /* 繼續喝 */ }
+      if (c.hp - dmgTaken <= 0) {
+        report.stoppedReason = '藥水不足，自動回小鎮休息';
+        c.map = 'town'; c.x = 800; c.y = 650;
+        break;
+      }
+    }
+    remaining -= killTime;
+    c.hp -= dmgTaken;
+    report.kills++;
+    c.kills = numSim(c.kills, 0) + 1;
+    report.exp += def.exp;
+    report.zeny += def.zeny;
+    c.zeny = numSim(c.zeny, 0) + def.zeny;
+    if (gainExpSim(c, def.exp)) {
+      derived = derivedFromChar(c);
+      c.hp = derived.maxHp; c.sp = derived.maxSp; // 升級回滿（與前端一致）
+    }
+    questProgressSim(c, def);
+    const drop = rollDrop(def);
+    if (drop) {
+      if (c.inventory.length < OFFLINE_INVENTORY_CAP) {
+        const item = drop.type === 'card'
+          ? { uid: 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), name: drop.name, type: 'card',
+              atk: (drop.stat === 'atk' || drop.stat === 'matk') ? drop.amount : 0,
+              def: (drop.stat === 'def' || drop.stat === 'maxHp') ? drop.amount : 0, refine: 0, card: null }
+          : { uid: 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), name: drop.name, type: drop.type,
+              atk: drop.atk || 0, def: drop.def || 0, refine: 0, card: null };
+        c.inventory.push(item);
+        report.items.push(item.name);
+      } else {
+        overflowDrops++;
+        c.zeny += 50; report.zeny += 50; // 背包滿改折 Zeny
+      }
+    }
+    drinkUntilSafe();
+    if (c.potions.red <= 0 && c.potions.orange <= 0 && c.hp / derived.maxHp < 0.25) {
+      report.stoppedReason = '藥水用完，自動回小鎮休息';
+      c.map = 'town'; c.x = 800; c.y = 650;
+      break;
+    }
+  }
+  if (overflowDrops > 0) {
+    report.stoppedReason = (report.stoppedReason ? report.stoppedReason + '；' : '') +
+      '背包已滿，' + overflowDrops + ' 件掉落改折 Zeny';
+  }
+  report.minutes = Math.round((cappedSec - remaining) / 60);
+  report.leveledTo = c.level;
+  c.lastSeen = now;
+  c.offlineReport = report;
+  return report;
+}
+
+// 結算存檔內所有角色的離線自動打怪；有變更回傳 true
+function settleOfflineAuto(save, now) {
+  if (!save || !Array.isArray(save.characters)) return false;
+  let changed = false;
+  save.characters.forEach((c) => {
+    if (c && simulateOfflineAuto(c, now)) changed = true;
+  });
+  return changed;
 }
 
 function killMonster(monster) {
