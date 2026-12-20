@@ -173,3 +173,24 @@ input[type=number],select{background:#0f1c33;color:#fff;border:1px solid #46598a
   .party-frame{font-size:.74rem;padding:4px 6px}
   #sideMenu button{width:45px;height:45px}
 }
+
+/* ---------- 主線故事 ---------- */
+#sideMenu button{position:relative}
+.story-badge{position:absolute;top:-4px;right:-4px;width:18px;height:18px;border-radius:50%;background:#e63946;color:#fff;font-size:.72rem;font-style:normal;font-weight:800;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.45)}
+#storyDialog{position:fixed;left:0;right:0;bottom:0;z-index:80;padding:10px calc(10px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));cursor:pointer}
+#storyBox{position:relative;max-width:760px;margin:0 auto;display:flex;gap:12px;align-items:flex-end;background:rgba(10,18,36,.94);border:2px solid #f0b64a;border-radius:16px;padding:12px 14px;box-shadow:0 12px 36px rgba(0,0,0,.6)}
+#storyAvatarWrap{flex:0 0 84px;height:96px;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 50% 85%,rgba(240,182,74,.28),rgba(255,255,255,.05) 70%);border-radius:12px}
+#storyEmoji{font-size:3rem;line-height:1}
+#storyMain{flex:1;min-width:0;padding-bottom:2px}
+#storyName{display:inline-block;background:#f0b64a;color:#3a2a08;font-weight:800;border-radius:8px;padding:2px 10px;margin-bottom:7px;font-size:.95rem}
+#storyText{font-size:1.06rem;line-height:1.65;min-height:3.3em;word-break:break-word}
+#storyHint{text-align:right;color:#ffd97a;font-size:.82rem;margin-top:4px;animation:storyBlink 1.2s ease-in-out infinite}
+@keyframes storyBlink{0%,100%{opacity:.45}50%{opacity:1}}
+#storySkip{position:absolute;top:8px;right:10px;background:rgba(255,255,255,.1);color:#cfdcf5;border:1px solid rgba(160,185,230,.5);border-radius:8px;padding:3px 9px;font-size:.8rem;cursor:pointer}
+@media (max-width:520px){
+  #storyAvatarWrap{flex-basis:64px;height:76px}
+  #storyAvatar{width:64px;height:73px}
+  #storyEmoji{font-size:2.4rem}
+  #storyText{font-size:1rem;min-height:3.3em}
+  #storyBox{gap:9px;padding:10px 11px}
+}

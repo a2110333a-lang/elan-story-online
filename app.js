@@ -134,6 +134,7 @@ function newCharacter(name, hairStyle, hairColor) {
     potions: { red: 10, orange: 0, blue: 5 },
     settings: { autoHpPct: 80, autoSpPct: 30, autoBlue: true, targetMonsters: [], autoSkills: {} },
     quest: null, chainStep: 0, chainCount: 0,
+    storyStep: 0, storyCount: 0, storyIntroSeen: false,
     warehouse: { items: [], zeny: 0 }, lastSeen: Date.now(), kills: 0
   };
 }
@@ -151,6 +152,10 @@ function normalizeSave(s) {
     c.warehouse = Object.assign({ items: [], zeny: 0 }, c.warehouse || {});
     if (!Array.isArray(c.inventory)) c.inventory = [];
     if (!Array.isArray(c.warehouse.items)) c.warehouse.items = [];
+    // 主線故事欄位（舊存檔補預設）
+    c.storyStep = Number.isInteger(c.storyStep) ? Math.min(10, Math.max(0, c.storyStep)) : 0;
+    c.storyCount = Number.isInteger(c.storyCount) && c.storyCount > 0 ? c.storyCount : 0;
+    c.storyIntroSeen = !!c.storyIntroSeen;
   });
   if (typeof s.activeSlot !== 'number' || s.activeSlot < 0 || s.activeSlot > 5) s.activeSlot = 0;
   s.sharedWarehouse = Object.assign({ items: [], zeny: 0 }, s.sharedWarehouse || {});
@@ -1381,6 +1386,7 @@ function onReward(exp, zeny, item, monsterName, partyShare) {
     if (step.type === 'boss' && (def.boss || def.elite) && char.chainCount < step.need) char.chainCount++;
     if (step.type === 'kill' && char.chainCount >= step.need) toast('遠征任務「' + step.title + '」完成！');
   }
+  storyKillProgress(def); // 主線進度（隊伍分享擊殺也計）
   if (targetMonsterId && !monsters.some((m) => m.id === targetMonsterId && m.hp > 0)) targetMonsterId = null;
   updateHud(); buildHotbar(); scheduleSave();
   if (!$('panelModal').classList.contains('hidden') && panelTab === 'quest') renderPanel();
@@ -1904,6 +1910,7 @@ function updateHud() {
     ti.textContent = '🎯 ' + (def ? def.name + ' Lv.' + def.level : '') + '　HP ' + Math.ceil(t.hp) + '/' + t.maxHp;
     ti.classList.remove('hidden');
   } else ti.classList.add('hidden');
+  updateStoryBadge();
 }
 const SKILL_ICONS = { attack: '💥', heal: '💚', buff: '🌟', aoe: '🌀' };
 function buildHotbar() {
@@ -2302,6 +2309,363 @@ function chainProgress() {
   return { step, cur: Math.min(cur, step.need), done: cur >= step.need };
 }
 
+
+/* ---------------- 主線故事 ----------------
+   char.storyStep：0~9 = 目前進行中的章節 index；10 = 主線已完成。
+   char.storyCount：目前章節目標進度；char.storyIntroSeen：本章開場對白是否看過。 */
+const STORY_SPEAKERS = {
+  narrator: { name: '旁白', emoji: '📖', look: null },
+  mayor: { name: '鎮長奧德', emoji: '👴', look: { hairStyle: 0, hairColor: '#e8e8f0', job: 'merchant' } },
+  mia: { name: '治療師米雅', emoji: '💗', look: { hairStyle: 1, hairColor: '#e06a9a', job: 'acolyte' } },
+  lia: { name: '森之精靈莉亞', emoji: '🧝‍♀️', look: { hairStyle: 3, hairColor: '#3fae8a', job: 'archer' } },
+  guardian: { name: '遺跡守護者', emoji: '🤖', look: { hairStyle: 6, hairColor: '#4a4a55', job: 'swordman' } },
+  queen: { name: '霜雪女王艾絲特', emoji: '👸', look: { hairStyle: 1, hairColor: '#e8e8f0', job: 'mage', secondJob: true } },
+  player: { name: '你', emoji: '⚔️', look: null } // 用玩家自己的造型
+};
+const STORY = [
+  {
+    title: '第一章・初到盧恩', type: 'talk', need: 1,
+    summary: '你來到盧恩小鎮，鎮長奧德似乎有話想對新來的冒險者說。',
+    objective: '與鎮長奧德對話',
+    reward: { exp: 200, zeny: 300, potions: { red: 5 } },
+    intro: [
+      ['narrator', '艾爾蘭大陸的中央，曾有一顆「星核」維持著四季與魔力的平衡。三年前，星核碎裂了。'],
+      ['narrator', '碎片散落各地，黑色的霧氣「霧蝕」隨之蔓延，被侵蝕的怪物變得狂暴而危險。'],
+      ['mayor', '喔，新面孔。歡迎來到盧恩小鎮，年輕的冒險者。我是鎮長奧德。'],
+      ['player', '鎮長您好。聽說這附近的怪物最近不太對勁？'],
+      ['mayor', '何止不對勁。草原上的小動物眼睛都紅了，見人就撲。三年前星核碎裂後，一年更比一年糟。'],
+      ['mia', '我是治療師米雅。受傷了就回小鎮找我，千萬別逞強喔。'],
+      ['mayor', '先去青青草原看看情況吧。小心些，霧蝕可不會跟你講道理。']
+    ],
+    outro: [
+      ['mayor', '很好，有膽識。這些藥水和盤纏你收下，算是小鎮的一點心意。'],
+      ['mia', '草原就在小鎮外。記得，紅眼睛的怪物特別兇，別被包圍了。'],
+      ['player', '交給我吧。我會查清楚霧蝕的源頭。']
+    ]
+  },
+  {
+    title: '第二章・草原異變', type: 'killMap', map: 'plains', need: 5,
+    summary: '青青草原的怪物被霧蝕侵蝕，眼睛泛著紅光。先清理一波，觀察異變。',
+    objective: '在青青草原擊殺任意怪物 5 隻',
+    reward: { exp: 400, zeny: 400, potions: { red: 5, blue: 3 } },
+    intro: [
+      ['narrator', '微風吹過青青草原，本該和平的草地上，卻瀰漫著淡淡的黑霧。'],
+      ['player', '史萊姆的眼睛……是紅色的。果然被霧蝕侵蝕了。'],
+      ['mia', '（傳訊）小心！被霧蝕控制的怪物不會逃跑，只會一直攻擊。先清理五隻，看看霧氣會不會散。'],
+      ['player', '明白。來吧！']
+    ],
+    outro: [
+      ['player', '呼……打倒之後，黑霧就從牠們身上散開了。'],
+      ['mia', '太好了，你沒事。可是你看，遠處的蜂群好像更躁動了……'],
+      ['player', '霧氣好像是從蜂群那邊飄過來的。我去看看。']
+    ]
+  },
+  {
+    title: '第三章・蜂群躁動', type: 'killDef', defId: 'bee', map: 'plains', need: 3,
+    summary: '小蜜蜂群異常躁動，黑霧似乎以牠們為中心擴散。',
+    objective: '擊殺小蜜蜂 3 隻',
+    reward: { exp: 800, zeny: 600, potions: { orange: 3 } },
+    intro: [
+      ['narrator', '嗡嗡聲震耳欲聾，成群的小蜜蜂在半空中盤旋，翅膀上沾著黑色的霧氣。'],
+      ['player', '平常溫順的小蜜蜂，現在居然主動圍攻路人……'],
+      ['mia', '（傳訊）蜂群中央的霧氣最濃，說不定藏著什麼。先驅散牠們吧，別被螫太多下！'],
+      ['player', '知道了。對不住了，小傢伙們。']
+    ],
+    outro: [
+      ['narrator', '蜂群散去後，草叢中露出微微發光的痕跡，像是某種碎片殘留的氣息。'],
+      ['player', '這股光……和星核有關？氣息一路往迷霧森林的方向去了。'],
+      ['mayor', '（傳訊）星核碎片的氣息！年輕人，森林裡住著精靈一族，她們或許知道更多。'],
+      ['player', '迷霧森林……好，我這就出發。']
+    ]
+  },
+  {
+    title: '第四章・霧起森林', type: 'killMap', map: 'forest', need: 8,
+    summary: '追著碎片的氣息進入迷霧森林，霧氣比草原濃重得多。',
+    objective: '在迷霧森林擊殺任意怪物 8 隻',
+    reward: { exp: 1500, zeny: 1200, potions: { orange: 5, blue: 5 } },
+    intro: [
+      ['narrator', '迷霧森林終年霧氣瀰漫，如今黑霧與白霧交纏，連陽光都透不進來。'],
+      ['player', '這裡的怪物明顯更兇了……碎片的氣息也更強。'],
+      ['lia', '站住！人類，你身上有星核碎片的氣味。你是什麼人？'],
+      ['player', '我是受鎮長之託來調查霧蝕的冒險者。你是……精靈？'],
+      ['lia', '哼，算你有眼光。我是莉亞。想證明你不是霧蝕的爪牙，就先清理這片林子的狂暴怪物給我看。'],
+      ['player', '正合我意。看好了！']
+    ],
+    outro: [
+      ['lia', '……身手還不賴嘛。好吧，勉強相信你。'],
+      ['player', '所以，星核碎片真的在這附近？'],
+      ['lia', '碎片不在森林，但霧蝕的源頭在往遺跡的方向蔓延。還有，毒牙蜘蛛最近成群出沒，毒液裡全是黑霧。'],
+      ['lia', '先幫我除掉幾隻毒牙蜘蛛，我再告訴你遺跡的秘密。別誤會，我只是討厭蜘蛛而已！']
+    ]
+  },
+  {
+    title: '第五章・精靈的警告', type: 'killDef', defId: 'venom_spider', map: 'forest', need: 3,
+    summary: '莉亞請你清除帶著霧蝕毒液的毒牙蜘蛛，作為交換情報的條件。',
+    objective: '擊殺毒牙蜘蛛 3 隻',
+    reward: { exp: 2500, zeny: 2000, item: { name: '蜘蛛絲甲', type: 'armor', atk: 0, def: 8 } },
+    intro: [
+      ['lia', '毒牙蜘蛛的巢穴就在前面。牠們的毒液被霧蝕污染，咬一口就會頭暈目眩。'],
+      ['player', '你不一起來嗎？'],
+      ['lia', '我、我才不是怕蜘蛛！我是要在這裡守著結界……快去快回啦！'],
+      ['player', '（原來精靈也會怕蜘蛛啊……）知道了，交給我。']
+    ],
+    outro: [
+      ['lia', '回來了？……哼，沒被咬死，算你厲害。這件蜘蛛絲甲送你，防毒又輕便。'],
+      ['player', '謝謝。那麼，遺跡的秘密是？'],
+      ['lia', '古代遺跡深處沉睡著「遺跡守護者」，是星核時代的機械守衛。它守著一塊碎片，也守著通往熔火峽谷的路。'],
+      ['lia', '不過它被霧蝕侵蝕後，見誰都打。你……小心點，別死在那裡。']
+    ]
+  },
+  {
+    title: '第六章・遺跡低語', type: 'killMap', map: 'ruins', need: 8,
+    summary: '古代遺跡中迴盪著機械的低語，守衛們已被霧蝕喚醒。',
+    objective: '在古代遺跡擊殺任意怪物 8 隻',
+    reward: { exp: 4500, zeny: 3500, potions: { orange: 8, blue: 8 } },
+    intro: [
+      ['narrator', '古代遺跡的石柱上刻滿星核時代的文字，黑霧在斷垣殘壁間緩緩流動。'],
+      ['player', '骷髏和石像鬼都醒了……這裡的霧蝕比森林還濃。'],
+      ['guardian', '（遠處傳來機械的聲音）……警告……入侵者……星核……守護……'],
+      ['player', '那就是遺跡守護者的聲音。先清理這些守衛，再去會會它。']
+    ],
+    outro: [
+      ['narrator', '守衛們倒下後，遺跡深處傳來沉重的腳步聲，地面微微震動。'],
+      ['guardian', '入侵者……霧蝕……清除……星核碎片……不容奪取……'],
+      ['player', '它把我當成霧蝕了。沒辦法，只能先打醒它——這傢伙很強，找夥伴組隊會比較安全。'],
+      ['mia', '（傳訊）遺跡守護者是 MVP 級的強敵，千萬別一個人硬撐，組隊再上！']
+    ]
+  },
+  {
+    title: '第七章・守護者試煉', type: 'killDef', defId: 'ruin_guardian', map: 'ruins', need: 1,
+    summary: '遺跡守護者被霧蝕侵蝕，將所有人視為入侵者。擊敗它，喚醒它的意識。（建議組隊）',
+    objective: '擊殺遺跡守護者 1 隻（建議組隊）',
+    reward: { exp: 10000, zeny: 8000, potions: { orange: 10, blue: 10 }, item: { name: '守護者巨劍', type: 'weapon', atk: 55, def: 5 } },
+    intro: [
+      ['guardian', '星核碎片……守護……霧蝕……清除……清除……'],
+      ['player', '守護者！我不是霧蝕，我是來修復星核的！'],
+      ['guardian', '言語……不可信……試煉……開始……'],
+      ['player', '看來只能用實力證明了。夥伴們，上吧！']
+    ],
+    outro: [
+      ['guardian', '霧蝕……消退……意識……恢復。冒險者，你通過了試煉。'],
+      ['player', '你清醒了！星核碎片在哪裡？'],
+      ['guardian', '碎片共有數塊。我守護的這一塊，已融入我的核心，無法取出。但熔火峽谷的裂縫中，有另一塊碎片的反應。'],
+      ['guardian', '收下這把守護者巨劍。前往峽谷，霧蝕的源頭……在更北方，雪原的冰宮之中。'],
+      ['player', '熔火峽谷，然後是霜雪高原。謝謝你，守護者。']
+    ]
+  },
+  {
+    title: '第八章・熔火裂縫', type: 'killMap', map: 'canyon', need: 8,
+    summary: '熔火峽谷的裂縫中透出星核碎片的光芒，火焰怪物卻被霧蝕點燃了狂暴。',
+    objective: '在熔火峽谷擊殺任意怪物 8 隻',
+    reward: { exp: 14000, zeny: 10000, potions: { orange: 10, blue: 10 } },
+    intro: [
+      ['narrator', '熔火峽谷岩漿奔流，裂縫深處透出微弱的星光，與黑霧糾纏在一起。'],
+      ['player', '好熱……火焰蜥蜴的眼睛全是紅的，霧蝕連這裡都侵蝕了。'],
+      ['lia', '（傳訊）喂，你還活著吧？峽谷的碎片氣息很強，但怪物也最狂暴，別逞強。'],
+      ['player', '放心，我會把碎片的氣息帶回去的。']
+    ],
+    outro: [
+      ['narrator', '裂縫中的星光逐漸穩定，黑霧退散了一大片，你感受到碎片的力量流入體內。'],
+      ['player', '這就是星核碎片的力量……溫暖，又悲傷。'],
+      ['lia', '（傳訊）做得好。最後的源頭在霜雪高原——女王的冰宮。那裡的霧蝕，濃得化不開。'],
+      ['player', '霜雪女王……守護者說的源頭，就是她嗎？']
+    ]
+  },
+  {
+    title: '第九章・雪原之心', type: 'killMap', map: 'snow', need: 8,
+    summary: '登上霜雪高原，冰宮就在風雪盡頭，霧蝕的源頭近在咫尺。',
+    objective: '在霜雪高原擊殺任意怪物 8 隻',
+    reward: { exp: 20000, zeny: 15000, item: { name: '龍鱗鎧甲', type: 'armor', atk: 0, def: 45 } },
+    intro: [
+      ['narrator', '霜雪高原白雪皚皚，風雪中矗立著一座冰宮，黑霧如墨汁般從宮門溢出。'],
+      ['player', '雪狼、冰晶精靈……全都被霧蝕控制了。女王到底發生了什麼事？'],
+      ['mia', '（傳訊）傳說霜雪女王艾絲特是星核的守護者，三年前星核碎裂後就再沒人見過她清醒的樣子。'],
+      ['player', '如果她是被霧蝕控制的……那就把她打醒。先清理雪原的怪物，開出一條路。']
+    ],
+    outro: [
+      ['narrator', '雪原的黑霧散去大半，冰宮的大門緩緩開啟，寒氣撲面而來。'],
+      ['queen', '（冰宮深處傳來冰冷的聲音）……誰，膽敢踏入我的領地……'],
+      ['player', '艾絲特！我是來修復星核的。三年了，該醒過來了！'],
+      ['queen', '星核……碎片……都是我的……誰也不許奪走……！']
+    ]
+  },
+  {
+    title: '第十章・霜雪女王', type: 'killDef', defId: 'snow_queen', map: 'snow', need: 1,
+    summary: '被霧蝕控制的霜雪女王守著最後的碎片。這是決戰。（強烈建議組隊）',
+    objective: '擊殺霜雪女王 1 隻（強烈建議組隊）',
+    reward: { exp: 30000, zeny: 30000, potions: { orange: 15, blue: 15 }, item: { name: '霜雪女王卡片', type: 'card', atk: 15, def: 5 } },
+    intro: [
+      ['queen', '碎片是我的……星核是我的……霧蝕大人說，只要守住碎片，我就能永遠不失去任何東西……'],
+      ['player', '艾絲特，霧蝕在利用你的悲傷！星核碎裂不是你的錯！'],
+      ['queen', '閉嘴……！三年前我沒能守住星核，這一次，我誰都不會讓步！'],
+      ['player', '那就讓我把你從霧蝕手裡搶回來。夥伴們，最後一戰了！']
+    ],
+    outro: [
+      ['queen', '黑霧……散了？我的頭……好痛。這三年，我都做了什麼……'],
+      ['player', '你清醒了，艾絲特。碎片的力量正在回應你，星核可以修復了。'],
+      ['queen', '冒險者，謝謝你。讓我們一起，把碎片送回星核的懷抱吧。'],
+      ['narrator', '星光自冰宮升起，灑遍艾爾蘭大陸。四季重新流轉，霧蝕如潮水般退去，怪物們的眼中恢復了清明。'],
+      ['lia', '（傳訊）哼，別高興太早。還有一塊碎片下落不明，霧蝕也只是退散、沒有消失。……不過，先回小鎮慶祝吧，英雄。艾爾蘭的冒險，還將繼續——']
+    ]
+  }
+];
+function storyChapter() {
+  if (!char || typeof char.storyStep !== 'number') return null;
+  return STORY[char.storyStep] || null;
+}
+function storyObjectiveDone() {
+  const ch = storyChapter();
+  return !!ch && (char.storyCount || 0) >= ch.need;
+}
+function storyRewardText(r) {
+  const parts = ['EXP ' + fmt(r.exp), 'Zeny ' + fmt(r.zeny)];
+  const potionNames = { red: '紅色藥水', orange: '橙色藥水', blue: '藍色藥水' };
+  if (r.potions) Object.keys(r.potions).forEach((k) => parts.push(potionNames[k] + ' ×' + r.potions[k]));
+  if (r.item) parts.push('🎁 ' + r.item.name);
+  return parts.join('、');
+}
+function updateStoryBadge() {
+  const badge = $('storyBadge');
+  if (!badge) return;
+  const show = !!char && !!storyChapter() && (!char.storyIntroSeen || storyObjectiveDone());
+  badge.classList.toggle('hidden', !show);
+}
+/* 對白播放：純 UI 覆蓋，不暫停遊戲邏輯 */
+let storyDialogState = null;
+function playStoryDialogue(lines, onDone) {
+  if (!lines || !lines.length) { if (onDone) onDone(); return; }
+  storyDialogState = { lines, idx: 0, onDone: onDone || null };
+  $('storyDialog').classList.remove('hidden');
+  renderStoryLine();
+}
+function renderStoryLine() {
+  const st = storyDialogState;
+  if (!st) return;
+  const line = st.lines[st.idx];
+  const speaker = STORY_SPEAKERS[line[0]] || STORY_SPEAKERS.narrator;
+  $('storyName').textContent = speaker.emoji + ' ' + (line[0] === 'player' && char ? char.name : speaker.name);
+  $('storyText').textContent = line[1];
+  $('storyHint').textContent = st.idx >= st.lines.length - 1 ? '點擊關閉 ✕' : '點擊繼續 ▼（' + (st.idx + 1) + '/' + st.lines.length + '）';
+  const cv = $('storyAvatar');
+  const look = line[0] === 'player' && char
+    ? { hairStyle: char.hairStyle, hairColor: char.hairColor, job: char.job, secondJob: char.secondJob }
+    : speaker.look;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (look) {
+    cv.classList.remove('hidden'); $('storyEmoji').classList.add('hidden');
+    drawCharacter(ctx, cv.width / 2, cv.height - 6, 0.95, Object.assign({ facing: 1, idle: performance.now() }, look));
+  } else {
+    cv.classList.add('hidden');
+    const em = $('storyEmoji');
+    em.textContent = speaker.emoji;
+    em.classList.remove('hidden');
+  }
+}
+function advanceStoryDialogue() {
+  const st = storyDialogState;
+  if (!st) return;
+  st.idx++;
+  if (st.idx >= st.lines.length) finishStoryDialogue();
+  else renderStoryLine();
+}
+function finishStoryDialogue() {
+  const st = storyDialogState;
+  storyDialogState = null;
+  $('storyDialog').classList.add('hidden');
+  if (st && st.onDone) st.onDone();
+}
+if ($('storyDialog')) {
+  $('storyDialog').addEventListener('click', advanceStoryDialogue);
+  $('storySkip').addEventListener('click', (ev) => { ev.stopPropagation(); finishStoryDialogue(); });
+}
+function startStoryIntro() {
+  const ch = storyChapter();
+  if (!ch || char.storyIntroSeen) return;
+  playStoryDialogue(ch.intro, () => {
+    char.storyIntroSeen = true;
+    if (ch.type === 'talk') char.storyCount = Math.max(char.storyCount || 0, ch.need);
+    updateStoryBadge(); scheduleSave();
+    if (!$('panelModal').classList.contains('hidden') && panelTab === 'quest') renderPanel();
+    if (storyObjectiveDone()) toast('📖 主線目標達成！到任務面板完成章節');
+  });
+}
+function grantStoryReward(ch) {
+  const r = ch.reward;
+  char.zeny += r.zeny;
+  if (r.potions) Object.keys(r.potions).forEach((k) => { char.potions[k] = (char.potions[k] || 0) + r.potions[k]; });
+  if (r.item) {
+    const it = normalizeItem(JSON.parse(JSON.stringify(r.item)));
+    if (it && !it.potion) char.inventory.push(it);
+  }
+  gainExp(r.exp);
+  toast('📖 主線獎勵：' + storyRewardText(r));
+  systemChat('📖 完成「' + ch.title + '」，獲得 ' + storyRewardText(r) + '。');
+}
+function completeStoryChapter() {
+  const ch = storyChapter();
+  if (!ch || !char.storyIntroSeen || !storyObjectiveDone()) return;
+  playStoryDialogue(ch.outro, () => {
+    grantStoryReward(ch);
+    char.storyStep++;
+    char.storyCount = 0;
+    char.storyIntroSeen = false;
+    const next = storyChapter();
+    if (next) {
+      toast('📖 新章節開啟：' + next.title);
+      systemChat('📖 主線新章節「' + next.title + '」開啟，到任務面板觀看劇情。');
+    } else {
+      toast('🏆 主線故事完成！你是艾爾蘭的英雄！');
+      systemChat('🏆 主線故事全部完成！星核修復，霧蝕退散。');
+    }
+    updateStoryBadge(); updateHud(); buildHotbar(); scheduleSave();
+    if (!$('panelModal').classList.contains('hidden') && panelTab === 'quest') renderPanel();
+  });
+}
+function storyKillProgress(def) {
+  const ch = storyChapter();
+  if (!ch || !def || ch.type === 'talk') return;
+  if ((char.storyCount || 0) >= ch.need) return;
+  const match = ch.type === 'killDef' ? def.id === ch.defId : def.map === ch.map;
+  if (!match) return;
+  char.storyCount = (char.storyCount || 0) + 1;
+  if (char.storyCount >= ch.need) {
+    toast('📖 主線目標達成！到任務面板完成章節');
+    systemChat('📖 主線「' + ch.title + '」目標達成，可到任務面板完成章節。');
+    updateStoryBadge();
+  }
+}
+function panelStorySection() {
+  let html = '<h3 class="section-title">📖 主線故事</h3>';
+  const ch = storyChapter();
+  if (!ch) {
+    html += '<div class="list-row"><div class="grow"><b>🏆 主線已完成</b>' +
+      '<div class="sub">星核修復，霧蝕退散。只是……還有一塊碎片下落不明，新的冒險或許即將開始。</div></div></div>' +
+      '<div class="row"><button class="btn primary big" data-action="story-replay">🎬 回顧結局對白</button></div>';
+    return html;
+  }
+  const cur = Math.min(char.storyCount || 0, ch.need);
+  html += '<div class="list-row" style="border:2px solid #f0b64a"><div class="grow"><b>' + esc(ch.title) + '</b>' +
+    '<div class="sub">' + esc(ch.summary) + '</div>' +
+    '<div class="sub">🎯 目標：' + esc(ch.objective) + '</div>' +
+    '<div class="progress"><div style="width:' + clamp(cur / ch.need * 100, 0, 100) + '%"></div></div>' +
+    '<div class="sub">進度 ' + cur + ' / ' + ch.need + '　獎勵：' + esc(storyRewardText(ch.reward)) + '</div></div></div>';
+  html += '<div class="row">';
+  if (!char.storyIntroSeen) {
+    html += '<button class="btn primary big" data-action="story-intro">▶ 開始劇情</button>';
+  } else if (storyObjectiveDone()) {
+    html += '<button class="btn primary big" data-action="story-complete">✅ 完成章節</button>';
+  }
+  if (ch.map && char.map !== ch.map) {
+    html += '<button class="btn" data-action="travel" data-map="' + esc(ch.map) + '">前往' + esc(mapDef(ch.map).name) + '</button>';
+  }
+  html += '</div>';
+  if (char.storyStep < STORY.length - 1) {
+    html += '<p class="muted">後續章節：' + STORY.slice(char.storyStep + 1).map((s) => esc(s.title)).join(' → ') + '</p>';
+  }
+  return html;
+}
+
 /* ---------------- 系統面板 ---------------- */
 const PANELS = [
   ['character', '🧑 角色'], ['bag', '🎒 背包'], ['shop', '🛒 商店'], ['refine', '🔨 精煉'],
@@ -2501,7 +2865,8 @@ function newHuntQuest() {
   return { defId: pick.id, need: randi(8, 15), count: 0 };
 }
 function panelQuest() {
-  let html = '<h3 class="section-title">📜 討伐委託</h3>';
+  let html = panelStorySection();
+  html += '<h3 class="section-title">📜 討伐委託</h3>';
   if (!char.quest) {
     html += '<p class="muted">公會委託：討伐指定怪物（等級不超過你 +2），完成可領經驗與 Zeny。</p>' +
       '<button class="btn primary big" data-action="quest-accept">接取討伐委託</button>';
@@ -2834,6 +3199,9 @@ function handleAction(d) {
       }
       break;
     }
+    case 'story-intro': startStoryIntro(); break;
+    case 'story-complete': completeStoryChapter(); break;
+    case 'story-replay': playStoryDialogue(STORY[STORY.length - 1].outro, null); break;
     case 'quest-accept': {
       char.quest = newHuntQuest();
       if (char.quest) {

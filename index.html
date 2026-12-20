@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#1b2a4a">
 <title>艾爾蘭物語 — 線上冒險</title>
-<link rel="stylesheet" href="style.css?v=20261220f">
+<link rel="stylesheet" href="style.css?v=20261220g">
 </head>
 <body>
 
@@ -102,7 +102,7 @@
     <button data-panel="character" title="角色">🧑<span>角色</span></button>
     <button data-panel="bag" title="背包">🎒<span>背包</span></button>
     <button data-panel="shop" title="商店">🛒<span>商店</span></button>
-    <button data-panel="quest" title="任務">📜<span>任務</span></button>
+    <button data-panel="quest" title="任務">📜<span>任務</span><i id="storyBadge" class="story-badge hidden">!</i></button>
     <button data-panel="party" title="隊伍">🤝<span>隊伍</span></button>
     <button data-panel="map" title="地圖">🗺️<span>地圖</span></button>
     <button data-panel="more" title="更多">⚙️<span>更多</span></button>
@@ -154,6 +154,23 @@
     </div>
   </div>
 
+
+  <!-- 主線對白 -->
+  <div id="storyDialog" class="hidden">
+    <div id="storyBox">
+      <div id="storyAvatarWrap">
+        <canvas id="storyAvatar" width="84" height="96"></canvas>
+        <div id="storyEmoji" class="hidden">📖</div>
+      </div>
+      <div id="storyMain">
+        <div id="storyName">旁白</div>
+        <div id="storyText"></div>
+        <div id="storyHint">點擊繼續 ▼</div>
+      </div>
+      <button id="storySkip" type="button">跳過 ≫</button>
+    </div>
+  </div>
+
   <!-- 離線結算 -->
   <div id="offlineModal" class="modal hidden">
     <div class="panel-card narrow">
@@ -164,6 +181,6 @@
   </div>
 </section>
 
-<script src="app.js?v=20261220f"></script>
+<script src="app.js?v=20261220g"></script>
 </body>
 </html>
