@@ -86,6 +86,11 @@ let localMode = true;       // 未連上伺服器時本地模擬怪物，連上�
 let chatLog = [];
 let bubbles = {};           // name -> {text,until}
 let floaters = [];          // 傷害飄字
+let fxEffects = [];         // 世界特效（投射物/命中火花/光圈），performance.now 時鐘
+let myAttackAnim = null;    // {at, dur, type} 自己攻擊動畫
+let playerAnims = {};       // 其他玩家 id -> {at, dur, type, facing}
+let myHurtAt = 0;           // 自己受傷時間（紅閃/後仰）
+let playerWalkState = {};   // 其他玩家 id -> {x, y, phase, at} 推測走路動畫
 let moveTarget = null, targetMonsterId = null, keys = {};
 let autoBattle = false;
 let lastAttackAt = 0, lastMoveSentAt = 0, lastJoinSentAt = 0;
@@ -247,92 +252,474 @@ async function loadSave(onSlow) {
 }
 
 /* ---------------- 紙娃娃繪製 ---------------- */
-/* 以 (x,y) 為腳底中心，s 為縮放（1 ≈ 64px 高） */
+/* 以 (x,y) 為腳底中心，s 為縮放（1 ≈ 64px 高）。
+   opts.attack = {t:0~1, type:'normal'|'attack'|'aoe'|'heal'|'buff'} 攻擊動畫進度；
+   opts.hurt = 0~1 受傷進度；opts.idle = performance.now() 待機呼吸相位。
+   預覽 canvas 不傳新參數時就是靜態站姿。 */
+function shadeColor(hex, amt) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return hex || '#888';
+  const n = parseInt(m[1], 16);
+  const ch = (v) => clamp(Math.round(amt >= 0 ? v + (255 - v) * amt : v * (1 + amt)), 0, 255);
+  return 'rgb(' + ch(n >> 16 & 255) + ',' + ch(n >> 8 & 255) + ',' + ch(n & 255) + ')';
+}
+const lerpN = (a, b, t) => a + (b - a) * t;
+/* 關鍵影格插值：keys = [[t, value], ...]，段內 smoothstep */
+function animKey(t, keys) {
+  if (t <= keys[0][0]) return keys[0][1];
+  for (let i = 1; i < keys.length; i++) {
+    if (t <= keys[i][0]) {
+      const p = (t - keys[i - 1][0]) / Math.max(0.0001, keys[i][0] - keys[i - 1][0]);
+      return lerpN(keys[i - 1][1], keys[i][1], p * p * (3 - 2 * p));
+    }
+  }
+  return keys[keys.length - 1][1];
+}
+function drawStarShape(ctx, x, y, r, color) {
+  ctx.fillStyle = color; ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r;
+    const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath(); ctx.fill();
+}
 function drawCharacter(ctx, x, y, s, opts) {
   const o = Object.assign({ hairStyle: 0, hairColor: HAIR_COLORS[1], job: 'novice', facing: 1, walk: 0, secondJob: false }, opts || {});
   const f = o.facing >= 0 ? 1 : -1;
-  const bob = Math.abs(Math.sin(o.walk)) * 3 * s;
+  const job = o.job;
+  const isCaster = job === 'mage' || job === 'acolyte';
+  const isArcher = job === 'archer';
+  const atk = o.attack && typeof o.attack.t === 'number' ? o.attack : null;
+  const at = atk ? clamp(atk.t, 0, 1) : 0;
+  const aType = atk ? (atk.type || 'normal') : null;
+  const isSkill = aType === 'attack' || aType === 'aoe';
+  const hurtP = typeof o.hurt === 'number' ? clamp(o.hurt, 0, 1) : -1;
+  const hurtK = hurtP >= 0 ? Math.sin(hurtP * Math.PI) : 0;
+  const walking = Math.abs(o.walk) > 0.01;
+  const bob = walking ? Math.abs(Math.sin(o.walk)) * 3 : 0;
+  const breathe = !walking && o.idle ? Math.sin(o.idle / 560) * 0.9 : 0;
+
+  /* 攻擊姿勢關鍵影格：蓄力(0~.3) → 揮出(.3~.55) → 收招(.55~1) */
+  let armTheta = 1.14 + (walking ? Math.sin(o.walk) * 0.38 : Math.sin((o.idle || 0) / 560) * 0.05);
+  let weaponRot = isCaster ? 0.18 : 0.5;
+  let lunge = 0, lean = 0, bowPull = 0, castGlow = 0;
+  let backHand = { x: -15, y: -30 + (walking ? Math.sin(o.walk) * 4.5 : 0) };
+  if (atk) {
+    if (aType === 'heal' || aType === 'buff') {
+      armTheta = animKey(at, [[0, 1.14], [0.35, -1.5], [0.7, -1.7], [1, 1.14]]);
+      weaponRot = animKey(at, [[0, 0.18], [0.35, -0.25], [0.7, -0.4], [1, 0.18]]);
+      castGlow = Math.sin(Math.min(at / 0.8, 1) * Math.PI);
+      lean = -0.04 * castGlow;
+    } else if (isArcher) {
+      armTheta = animKey(at, [[0, 1.14], [0.3, 0.05], [0.8, 0.05], [1, 1.14]]);
+      weaponRot = animKey(at, [[0, 0.5], [0.3, 0.05], [0.8, 0.05], [1, 0.5]]);
+      bowPull = animKey(at, [[0, 0], [0.45, 1], [0.55, 0], [1, 0]]);
+      const pullHand = animKey(at, [[0, 0], [0.45, 1], [0.55, 0.25], [1, 0]]);
+      backHand = { x: lerpN(-15, 1, pullHand), y: lerpN(-30, -47, pullHand) };
+      lunge = at > 0.55 ? -2.5 * Math.sin((at - 0.55) / 0.45 * Math.PI) : 1.5 * Math.min(at / 0.3, 1);
+      lean = 0.05 * Math.min(at / 0.3, 1) * (at > 0.8 ? (1 - at) / 0.2 : 1);
+    } else if (isCaster) {
+      armTheta = animKey(at, [[0, 1.14], [0.3, -1.55], [0.55, 0.15], [1, 1.14]]);
+      weaponRot = animKey(at, [[0, 0.18], [0.3, -0.35], [0.55, 1.05], [1, 0.18]]);
+      castGlow = animKey(at, [[0, 0], [0.3, 0.7], [0.55, 1], [1, 0]]);
+      lunge = (isSkill ? 5 : 3.5) * Math.sin(Math.min(at / 0.6, 1) * Math.PI);
+      lean = 0.07 * Math.sin(Math.min(at / 0.6, 1) * Math.PI);
+    } else { /* 近戰揮擊：劍士/盜賊/商人/初心者 */
+      const big = isSkill ? 1.25 : 1;
+      armTheta = animKey(at, [[0, 1.14], [0.3, -1.95 * big], [0.55, 0.32], [1, 1.14]]);
+      weaponRot = animKey(at, [[0, 0.5], [0.3, -0.75 * big], [0.55, 1.4], [1, 0.5]]);
+      lunge = (isSkill ? 10 : 7) * Math.sin(Math.min(at / 0.62, 1) * Math.PI);
+      lean = 0.13 * Math.sin(Math.min(at / 0.62, 1) * Math.PI);
+      backHand = { x: -15 - lunge * 0.35, y: -30 - lunge * 0.25 };
+    }
+  }
+  const shoulder = { x: 9.5, y: -44 };
+  const hand = { x: shoulder.x + Math.cos(armTheta) * 16.5, y: shoulder.y + Math.sin(armTheta) * 16.5 };
+
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(f * s, s);
-  // 影子
+  // 影子（隨跳動縮放）
+  const shK = 1 - bob * 0.05;
   ctx.fillStyle = 'rgba(0,0,0,.25)';
-  ctx.beginPath(); ctx.ellipse(0, 2, 16, 5, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.translate(0, -bob);
-  const legSwing = Math.sin(o.walk) * 7;
-  // 腿
-  ctx.strokeStyle = '#4a3a5a'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(-5, -22); ctx.lineTo(-5 + legSwing, -2); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(5, -22); ctx.lineTo(5 - legSwing, -2); ctx.stroke();
-  // 鞋
-  ctx.fillStyle = '#5a3a22';
-  ctx.beginPath(); ctx.ellipse(-5 + legSwing + 2, -2, 6, 3.5, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(5 - legSwing + 2, -2, 6, 3.5, 0, 0, Math.PI * 2); ctx.fill();
-  // 身體（職業配色上衣）
-  const body = jobColor(o.job);
-  ctx.fillStyle = body;
+  ctx.beginPath(); ctx.ellipse(0, 2, 16 * shK, 5 * shK, 0, 0, Math.PI * 2); ctx.fill();
+  // 突進 / 後仰 / 前傾（純視覺偏移，不動邏輯座標）
+  ctx.translate(lunge - hurtK * 5, -bob + breathe * 0.4);
+  ctx.rotate(lean - hurtK * 0.09);
+
+  const body = jobColor(job);
+  const bodyDark = shadeColor(body, -0.32), bodyLight = shadeColor(body, 0.28);
+  const outline = 'rgba(43,30,38,.55)';
+  const skin = '#ffd9b3', skinDark = '#f0b98c';
+
+  /* 背後配件：披風 / 箭筒 / 兜帽 */
+  if (job === 'swordsman' || job === 'swordman' || (o.secondJob && job === 'mage')) {
+    const sway = walking ? Math.sin(o.walk) * 3 : Math.sin((o.idle || 0) / 700) * 1.6;
+    ctx.fillStyle = shadeColor(body, -0.45);
+    ctx.beginPath();
+    ctx.moveTo(-8, -47); ctx.quadraticCurveTo(-19, -34, -17 + sway, -12);
+    ctx.quadraticCurveTo(-9, -17, -4, -13); ctx.quadraticCurveTo(-7, -30, -3, -46);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = outline; ctx.lineWidth = 1.3; ctx.stroke();
+  }
+  if (isArcher) { /* 箭筒 */
+    ctx.save(); ctx.translate(-11, -40); ctx.rotate(0.5);
+    ctx.fillStyle = '#7a4a22'; ctx.fillRect(-4, -12, 8, 22);
+    ctx.strokeStyle = outline; ctx.lineWidth = 1.2; ctx.strokeRect(-4, -12, 8, 22);
+    ctx.strokeStyle = '#d8c9a8'; ctx.lineWidth = 1.6;
+    [-2.5, 0, 2.5].forEach((dx) => { ctx.beginPath(); ctx.moveTo(dx, -12); ctx.lineTo(dx, -19); ctx.stroke(); });
+    ctx.fillStyle = '#e05a7a';
+    [-2.5, 0, 2.5].forEach((dx) => { ctx.beginPath(); ctx.moveTo(dx, -19); ctx.lineTo(dx - 2.4, -15); ctx.lineTo(dx + 2.4, -15); ctx.fill(); });
+    ctx.restore();
+  }
+  if (job === 'thief') { /* 兜帽（在頭後） */
+    ctx.fillStyle = shadeColor(body, -0.15);
+    ctx.beginPath(); ctx.arc(-1, -60, 16, Math.PI * 0.6, Math.PI * 1.75);
+    ctx.quadraticCurveTo(-14, -44, -7, -42); ctx.quadraticCurveTo(-12, -54, -9, -62);
+    ctx.closePath(); ctx.fill();
+  }
+
+  /* 後手臂（身體後方） */
+  ctx.strokeStyle = bodyDark; ctx.lineWidth = 6.5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-9.5, -44); ctx.lineTo(backHand.x, backHand.y); ctx.stroke();
+  ctx.fillStyle = skin;
+  ctx.beginPath(); ctx.arc(backHand.x, backHand.y, 3.6, 0, Math.PI * 2); ctx.fill();
+  if (job === 'thief' && !atk) drawWeapon(ctx, 'thief', backHand.x, backHand.y, 2.6, {});
+
+  /* 腿與鞋 */
+  const legSwing = walking ? Math.sin(o.walk) * 7 : 0;
+  const pants = job === 'mage' || job === 'acolyte' ? shadeColor(body, -0.1) : '#4a3a5a';
+  ctx.strokeStyle = pants; ctx.lineWidth = 7.5;
+  ctx.beginPath(); ctx.moveTo(-5, -22); ctx.lineTo(-5 + legSwing, -3); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(5, -22); ctx.lineTo(5 - legSwing, -3); ctx.stroke();
+  [[-5 + legSwing], [5 - legSwing]].forEach(([fx]) => {
+    ctx.fillStyle = '#5a3a22';
+    ctx.beginPath(); ctx.ellipse(fx + 2, -2.4, 6.4, 3.6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = outline; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.beginPath(); ctx.ellipse(fx + 3.5, -3.8, 2.6, 1.3, -0.3, 0, Math.PI * 2); ctx.fill();
+  });
+
+  /* 身體：漸層 + 描邊（法師/服事長袍下襬較寬） */
+  const robe = isCaster;
+  const hemW = robe ? 15 : 12.5, hemY = robe ? -15 : -23;
+  const grad = ctx.createLinearGradient(0, -52, 0, hemY);
+  grad.addColorStop(0, bodyLight); grad.addColorStop(0.45, body); grad.addColorStop(1, bodyDark);
+  ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.moveTo(-12, -24); ctx.lineTo(-10, -46); ctx.quadraticCurveTo(0, -52, 10, -46);
-  ctx.lineTo(12, -24); ctx.quadraticCurveTo(0, -19, -12, -24); ctx.fill();
-  // 腰帶與領口
-  ctx.fillStyle = 'rgba(0,0,0,.28)'; ctx.fillRect(-11, -28, 22, 4);
-  ctx.fillStyle = o.secondJob ? '#ffd97a' : 'rgba(255,255,255,.75)';
-  ctx.beginPath(); ctx.moveTo(-5, -48); ctx.lineTo(5, -48); ctx.lineTo(0, -40); ctx.fill();
-  if (o.secondJob) { ctx.fillStyle = '#ffd97a'; ctx.fillRect(-11, -46, 22, 3); }
-  // 手臂
-  ctx.strokeStyle = body; ctx.lineWidth = 6.5;
-  ctx.beginPath(); ctx.moveTo(-10, -44); ctx.lineTo(-15, -30 + legSwing * 0.5); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(10, -44); ctx.lineTo(16, -32 - legSwing * 0.5); ctx.stroke();
-  ctx.fillStyle = '#ffd9b3';
-  ctx.beginPath(); ctx.arc(-15, -29 + legSwing * 0.5, 3.6, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(16, -31 - legSwing * 0.5, 3.6, 0, Math.PI * 2); ctx.fill();
-  // 武器（依職業）
-  drawWeapon(ctx, o.job);
-  // 頭
-  ctx.fillStyle = '#ffd9b3';
-  ctx.beginPath(); ctx.arc(0, -60, 13, 0, Math.PI * 2); ctx.fill();
-  // 眼睛與嘴
-  ctx.fillStyle = '#2b2118';
-  ctx.beginPath(); ctx.arc(4.5, -60, 1.7, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(-3.5, -60, 1.7, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#a86a4a'; ctx.lineWidth = 1.4;
-  ctx.beginPath(); ctx.arc(0.5, -54, 3, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-  ctx.fillStyle = 'rgba(240,140,140,.5)';
-  ctx.beginPath(); ctx.ellipse(8, -55, 3, 2, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(-8, -55, 3, 2, 0, 0, Math.PI * 2); ctx.fill();
-  // 髮型
+  ctx.moveTo(-hemW, hemY); ctx.lineTo(-10.5, -46);
+  ctx.quadraticCurveTo(0, -53, 10.5, -46);
+  ctx.lineTo(hemW, hemY); ctx.quadraticCurveTo(0, hemY + 5, -hemW, hemY);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = outline; ctx.lineWidth = 1.6; ctx.stroke();
+  /* 側面陰影 */
+  ctx.fillStyle = 'rgba(0,0,0,.13)';
+  ctx.beginPath();
+  ctx.moveTo(4, -50); ctx.quadraticCurveTo(11, -48, hemW - 1, hemY + 1);
+  ctx.quadraticCurveTo(6, hemY + 4, 3, hemY + 2); ctx.closePath(); ctx.fill();
+
+  /* 職業服裝細節 */
+  if (job === 'swordsman' || job === 'swordman') { /* 胸甲 + 肩甲 */
+    ctx.fillStyle = '#d7dee9';
+    ctx.beginPath();
+    ctx.moveTo(-8, -47); ctx.quadraticCurveTo(0, -51, 8, -47); ctx.lineTo(7, -33);
+    ctx.quadraticCurveTo(0, -30, -7, -33); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(70,85,110,.7)'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.strokeStyle = 'rgba(120,140,170,.8)';
+    ctx.beginPath(); ctx.moveTo(0, -49); ctx.lineTo(0, -32); ctx.stroke();
+    drawStarShape(ctx, 0, -41, 3.4, '#c98f3d');
+    [[-11.5], [11.5]].forEach(([px]) => {
+      ctx.fillStyle = '#c3cedd';
+      ctx.beginPath(); ctx.ellipse(px, -46, 5.6, 4.4, px < 0 ? 0.5 : -0.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(70,85,110,.7)'; ctx.stroke();
+    });
+  } else if (job === 'mage') { /* 星星袍紋 */
+    drawStarShape(ctx, -5, -36, 2.6, 'rgba(255,231,150,.95)');
+    drawStarShape(ctx, 5.5, -28, 2.1, 'rgba(255,231,150,.8)');
+    drawStarShape(ctx, 1, -20, 1.7, 'rgba(255,231,150,.65)');
+  } else if (job === 'acolyte') { /* 白袍金邊 + 十字飾 */
+    ctx.strokeStyle = '#d9a83d'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-hemW + 2, hemY + 1); ctx.quadraticCurveTo(0, hemY + 6, hemW - 2, hemY + 1); ctx.stroke();
+    ctx.strokeStyle = 'rgba(160,130,80,.65)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(0, -47); ctx.lineTo(0, hemY + 2); ctx.stroke();
+    ctx.fillStyle = '#d9a83d';
+    ctx.fillRect(-1.1, -42, 2.2, 7); ctx.fillRect(-3.2, -40, 6.4, 2.2);
+  } else if (job === 'thief') { /* 交叉綁帶 */
+    ctx.strokeStyle = '#6a4a2b'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-8, -47); ctx.lineTo(8, -32); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(8, -47); ctx.lineTo(-8, -32); ctx.stroke();
+    ctx.fillStyle = '#cfd8e6'; ctx.beginPath(); ctx.arc(0, -39.5, 2.4, 0, Math.PI * 2); ctx.fill();
+  } else if (job === 'merchant') { /* 圍裙 + 口袋 */
+    ctx.fillStyle = '#f2e6cc';
+    ctx.beginPath();
+    ctx.moveTo(-7, -42); ctx.lineTo(7, -42); ctx.lineTo(8.5, -24);
+    ctx.quadraticCurveTo(0, -21, -8.5, -24); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(150,115,70,.7)'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.strokeRect(-4, -31, 8, 6);
+    ctx.fillStyle = '#ffd97a'; ctx.beginPath(); ctx.arc(0, -28, 2.2, 0, Math.PI * 2); ctx.fill();
+  } else if (isArcher) { /* V 領綁帶 */
+    ctx.strokeStyle = '#5a3a22'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-4, -48); ctx.lineTo(3, -38); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(4, -48); ctx.lineTo(-3, -38); ctx.stroke();
+  }
+  /* 腰帶 + 扣環 */
+  if (!robe) {
+    ctx.fillStyle = '#4a3220'; ctx.fillRect(-11.5, -28.5, 23, 4.4);
+    ctx.fillStyle = '#ffd97a'; ctx.fillRect(-2.6, -28.2, 5.2, 3.8);
+    ctx.fillStyle = '#8a6a20'; ctx.fillRect(-1.2, -27.4, 2.4, 2.2);
+  } else {
+    ctx.fillStyle = shadeColor(body, -0.35); ctx.fillRect(-11, -33, 22, 3.6);
+    ctx.fillStyle = '#ffd97a'; ctx.beginPath(); ctx.arc(0, -31.2, 2.3, 0, Math.PI * 2); ctx.fill();
+  }
+  if (job === 'merchant') { /* 腰間錢袋 */
+    ctx.fillStyle = '#a86a2b';
+    ctx.beginPath(); ctx.ellipse(12.5, -24, 4.6, 5.4, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = outline; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.fillStyle = '#ffd97a'; ctx.font = 'bold 6px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('$', 12.5, -22);
+  }
+  /* 領口 / 圍巾 */
+  if (job === 'novice') {
+    ctx.fillStyle = '#e05a5a';
+    ctx.beginPath(); ctx.moveTo(-7, -49); ctx.lineTo(7, -49); ctx.lineTo(0, -39); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = outline; ctx.lineWidth = 1.1; ctx.stroke();
+  } else if (isArcher) {
+    ctx.fillStyle = '#e8c96a';
+    ctx.beginPath(); ctx.ellipse(0, -47.5, 8.5, 3.6, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(6, -46); ctx.quadraticCurveTo(13, -40 + (walking ? Math.sin(o.walk) * 2 : 0), 11, -34);
+    ctx.lineTo(6.5, -35); ctx.quadraticCurveTo(8, -41, 4, -44); ctx.closePath(); ctx.fill();
+  } else {
+    ctx.fillStyle = o.secondJob ? '#ffd97a' : 'rgba(255,255,255,.85)';
+    ctx.beginPath(); ctx.moveTo(-5.5, -49); ctx.lineTo(5.5, -49); ctx.lineTo(0, -41); ctx.closePath(); ctx.fill();
+  }
+  if (o.secondJob) { /* 二轉金邊肩線 */
+    ctx.strokeStyle = '#ffd97a'; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(-10.5, -45.5); ctx.quadraticCurveTo(0, -51, 10.5, -45.5); ctx.stroke();
+  }
+
+  /* 前手臂 + 袖口 + 手 */
+  ctx.strokeStyle = body; ctx.lineWidth = 7; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(shoulder.x, shoulder.y); ctx.lineTo(hand.x, hand.y); ctx.stroke();
+  ctx.strokeStyle = bodyDark; ctx.lineWidth = 7;
+  const cuffX = lerpN(shoulder.x, hand.x, 0.72), cuffY = lerpN(shoulder.y, hand.y, 0.72);
+  ctx.beginPath(); ctx.moveTo(cuffX, cuffY); ctx.lineTo(hand.x, hand.y); ctx.stroke();
+  ctx.fillStyle = skin;
+  ctx.beginPath(); ctx.arc(hand.x, hand.y, job === 'novice' && atk ? 4.6 : 3.8, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(160,100,60,.5)'; ctx.lineWidth = 1; ctx.stroke();
+
+  /* 武器 */
+  drawWeapon(ctx, job, hand.x, hand.y, weaponRot, { pull: bowPull, glow: castGlow, skill: isSkill });
+
+  /* 揮擊弧光（近戰） */
+  if (atk && !isCaster && !isArcher && aType !== 'heal' && aType !== 'buff' && at > 0.26 && at < 0.85) {
+    const p = (at - 0.26) / 0.59;
+    const headA = lerpN(-2.1, 0.55, Math.min(p * 1.6, 1));
+    const R = isSkill ? 47 : 36;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = isSkill ? 'rgba(255,205,80,' + (0.75 * (1 - p)) + ')' : 'rgba(220,240,255,' + (0.7 * (1 - p)) + ')';
+    ctx.lineWidth = (isSkill ? 11 : 8) * (1 - p * 0.6);
+    ctx.beginPath(); ctx.arc(6, -42, R, headA - 1.15, headA); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,' + (0.85 * (1 - p)) + ')';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(6, -42, R - 7, headA - 0.95, headA); ctx.stroke();
+  }
+  /* 施法光暈火花 */
+  if (atk && castGlow > 0.05) {
+    const tipX = hand.x + Math.sin(weaponRot) * 30, tipY = hand.y - Math.cos(weaponRot) * 30;
+    const col = aType === 'heal' ? '140,255,170' : aType === 'buff' ? '255,220,110' : job === 'mage' ? '180,140,255' : '255,235,160';
+    ctx.fillStyle = 'rgba(' + col + ',' + (0.35 * castGlow) + ')';
+    ctx.beginPath(); ctx.arc(tipX, tipY, 13 * castGlow + 4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,' + (0.8 * castGlow) + ')';
+    for (let i = 0; i < 5; i++) {
+      const a = at * 9 + i * (Math.PI * 2 / 5);
+      ctx.beginPath(); ctx.arc(tipX + Math.cos(a) * 11, tipY + Math.sin(a) * 11, 1.8, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  /* 頭 */
+  ctx.fillStyle = skin;
+  ctx.beginPath(); ctx.ellipse(-13, -59, 3, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(13, -59, 3, 4, 0, 0, Math.PI * 2); ctx.fill();
+  const skinGrad = ctx.createLinearGradient(0, -74, 0, -46);
+  skinGrad.addColorStop(0, '#ffe6c8'); skinGrad.addColorStop(1, skinDark);
+  ctx.fillStyle = skinGrad;
+  ctx.beginPath(); ctx.arc(0, -60, 13.5, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = outline; ctx.lineWidth = 1.5; ctx.stroke();
+  /* 臉：大眼+高光、眉毛、腮紅、嘴 */
+  const blink = o.idle && (o.idle % 3400) > 3260;
+  [-4.6, 4.6].forEach((ex) => {
+    if (blink) {
+      ctx.strokeStyle = '#4a3226'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(ex - 2.4, -59.5); ctx.quadraticCurveTo(ex, -57.8, ex + 2.4, -59.5); ctx.stroke();
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.ellipse(ex, -59.5, 2.7, 3.4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#4a2e1e';
+      ctx.beginPath(); ctx.ellipse(ex + 0.4, -59.2, 1.9, 2.7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1d120b';
+      ctx.beginPath(); ctx.ellipse(ex + 0.4, -59, 1, 1.6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(ex + 1.1, -60.4, 0.85, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(ex - 0.3, -57.8, 0.45, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#3a2618'; ctx.lineWidth = 1.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(ex, -60.2, 2.9, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+    }
+    ctx.strokeStyle = shadeColor(o.hairColor, -0.15); ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(ex - 2.6, -64.6); ctx.quadraticCurveTo(ex, -65.8, ex + 2.6, -64.4); ctx.stroke();
+  });
+  ctx.fillStyle = 'rgba(245,130,130,.55)';
+  ctx.beginPath(); ctx.ellipse(8.6, -54.5, 3.4, 2.1, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(-8.6, -54.5, 3.4, 2.1, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(200,130,90,.8)';
+  ctx.beginPath(); ctx.arc(0.4, -56.2, 0.8, 0, Math.PI * 2); ctx.fill();
+  if (atk && at > 0.3 && at < 0.65 && aType !== 'heal' && aType !== 'buff') {
+    ctx.fillStyle = '#8a4a3a';
+    ctx.beginPath(); ctx.ellipse(0.4, -51.8, 2.1, 2.6, 0, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.strokeStyle = '#a85a44'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0.4, -53.4, 3.1, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
+  }
+  if (job === 'thief') { /* 面罩（下半臉） */
+    ctx.fillStyle = 'rgba(58,58,74,.92)';
+    ctx.beginPath();
+    ctx.moveTo(-11, -56); ctx.quadraticCurveTo(0, -51.5, 11, -56);
+    ctx.quadraticCurveTo(10, -46.5, 0, -46.8); ctx.quadraticCurveTo(-10, -46.5, -11, -56);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(-9, -53.5); ctx.quadraticCurveTo(0, -50, 9, -53.5); ctx.stroke();
+  }
+
+  /* 髮型 + 高光層次 */
   drawHair(ctx, o.hairStyle | 0, o.hairColor);
+  ctx.strokeStyle = 'rgba(255,255,255,.38)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(-1, -64, 10.5, Math.PI * 1.15, Math.PI * 1.62); ctx.stroke();
+  ctx.strokeStyle = shadeColor(o.hairColor, 0.35); ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(1, -63, 11.5, Math.PI * 1.55, Math.PI * 1.88); ctx.stroke();
+  /* 頭飾（不遮髮型主體） */
+  if (job === 'mage') drawStarShape(ctx, 12.5, -69, 4.2, '#ffd97a');
+  if (isArcher) { /* 羽毛髮飾 */
+    ctx.save(); ctx.translate(12, -70); ctx.rotate(0.7);
+    ctx.fillStyle = '#7be495';
+    ctx.beginPath(); ctx.ellipse(0, -6, 3, 8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#2e7a44'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(0, 2); ctx.lineTo(0, -13); ctx.stroke();
+    ctx.restore();
+  }
+  if (job === 'acolyte') { /* 小翅膀髮飾 */
+    ctx.fillStyle = 'rgba(255,255,255,.95)';
+    ctx.beginPath(); ctx.ellipse(13, -68, 6, 3, -0.6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(15, -64.5, 4.6, 2.4, -0.9, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(180,160,120,.8)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.ellipse(13, -68, 6, 3, -0.6, 0, Math.PI * 2); ctx.stroke();
+  }
+
+  /* 治療 / 增益 / 範圍技光圈 */
+  if (atk && (aType === 'heal' || aType === 'buff' || aType === 'aoe')) {
+    const col = aType === 'heal' ? '110,240,150' : aType === 'buff' ? '255,215,100' : '190,150,255';
+    const ringR = (aType === 'aoe' ? 52 : 30) * (0.4 + at * 0.9);
+    ctx.strokeStyle = 'rgba(' + col + ',' + (0.8 * (1 - at)) + ')';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.ellipse(0, 0, ringR, ringR * 0.36, 0, 0, Math.PI * 2); ctx.stroke();
+    if (aType !== 'aoe') {
+      ctx.fillStyle = 'rgba(' + col + ',' + (0.16 * Math.sin(at * Math.PI)) + ')';
+      ctx.beginPath(); ctx.ellipse(0, -38, 17, 40, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(' + col + ',' + (0.9 * (1 - at)) + ')';
+      for (let i = 0; i < 4; i++) {
+        const px = -14 + i * 9.5, py = -18 - at * 46 - (i % 2) * 9;
+        if (aType === 'heal') { ctx.fillRect(px - 1.4, py - 4.5, 2.8, 9); ctx.fillRect(px - 4.5, py - 1.4, 9, 2.8); }
+        else drawStarShape(ctx, px, py, 3.4, 'rgba(' + col + ',' + (0.9 * (1 - at)) + ')');
+      }
+    }
+  }
+  /* 受傷紅閃 */
+  if (hurtK > 0.03) {
+    ctx.fillStyle = 'rgba(255,60,60,' + (0.34 * hurtK) + ')';
+    ctx.beginPath(); ctx.ellipse(0, -40, 17, 38, 0, 0, Math.PI * 2); ctx.fill();
+  }
   ctx.restore();
 }
-function drawWeapon(ctx, job) {
-  ctx.save(); ctx.translate(17, -32); ctx.rotate(0.5);
+function drawWeapon(ctx, job, hx, hy, rot, fx) {
+  const pull = (fx && fx.pull) || 0, glow = (fx && fx.glow) || 0;
+  ctx.save(); ctx.translate(hx, hy); ctx.rotate(rot || 0);
+  ctx.lineCap = 'round';
   if (job === 'swordsman' || job === 'swordman') {
-    ctx.strokeStyle = '#cfd8e6'; ctx.lineWidth = 4; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(4, -26); ctx.stroke();
-    ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(-4, -4); ctx.lineTo(5, -2); ctx.stroke();
+    const blade = ctx.createLinearGradient(0, 0, 6, -30);
+    blade.addColorStop(0, '#aebdd2'); blade.addColorStop(0.5, '#eef4fc'); blade.addColorStop(1, '#c8d6ea');
+    ctx.fillStyle = blade;
+    ctx.beginPath();
+    ctx.moveTo(-2.6, -3); ctx.lineTo(-1.8, -27); ctx.lineTo(2.2, -33); ctx.lineTo(3.4, -26); ctx.lineTo(2.8, -3);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(90,110,140,.8)'; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.strokeStyle = 'rgba(140,165,200,.9)';
+    ctx.beginPath(); ctx.moveTo(0.4, -5); ctx.lineTo(1.2, -27); ctx.stroke();
+    ctx.fillStyle = '#d9a83d'; ctx.fillRect(-6, -4.6, 12.5, 3.4);
+    ctx.strokeStyle = '#6a4a20'; ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.moveTo(0.4, -1); ctx.lineTo(0.4, 6); ctx.stroke();
+    ctx.fillStyle = '#d9a83d'; ctx.beginPath(); ctx.arc(0.4, 7.4, 2.6, 0, Math.PI * 2); ctx.fill();
   } else if (job === 'mage' || job === 'acolyte') {
-    ctx.strokeStyle = '#7a4a22'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(0, 6); ctx.lineTo(2, -26); ctx.stroke();
-    ctx.fillStyle = job === 'mage' ? '#9a6bff' : '#ffe27a';
-    ctx.beginPath(); ctx.arc(2, -30, 5.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,.8)';
-    ctx.beginPath(); ctx.arc(0.5, -32, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#7a4a22'; ctx.lineWidth = 3.6;
+    ctx.beginPath(); ctx.moveTo(0, 9); ctx.lineTo(1.5, -25); ctx.stroke();
+    ctx.strokeStyle = '#a8763e'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(-0.8, 6); ctx.lineTo(0.6, -22); ctx.stroke();
+    const orbC = job === 'mage' ? '#9a6bff' : '#ffe27a';
+    if (glow > 0.05) {
+      ctx.fillStyle = job === 'mage' ? 'rgba(170,130,255,' + (0.4 * glow) + ')' : 'rgba(255,230,140,' + (0.45 * glow) + ')';
+      ctx.beginPath(); ctx.arc(2, -30, 11 + glow * 6, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.strokeStyle = '#d9a83d'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(2, -30, 7.6, 0, Math.PI * 2); ctx.stroke();
+    const og = ctx.createRadialGradient(0, -33, 1, 2, -30, 6.4);
+    og.addColorStop(0, '#ffffff'); og.addColorStop(0.45, orbC); og.addColorStop(1, shadeColor(orbC, -0.35));
+    ctx.fillStyle = og;
+    ctx.beginPath(); ctx.arc(2, -30, 6.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    ctx.beginPath(); ctx.arc(-0.2, -33, 1.9, 0, Math.PI * 2); ctx.fill();
+    if (job === 'acolyte') { ctx.fillStyle = '#d9a83d'; ctx.fillRect(1.1, -20, 1.8, 5.4); ctx.fillRect(-0.6, -18.4, 5.2, 1.8); }
   } else if (job === 'archer') {
-    ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(2, -10, 16, -Math.PI * 0.62, Math.PI * 0.62); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(2 + 16 * Math.cos(-Math.PI * 0.62), -10 + 16 * Math.sin(-Math.PI * 0.62));
-    ctx.lineTo(2 + 16 * Math.cos(Math.PI * 0.62), -10 + 16 * Math.sin(Math.PI * 0.62)); ctx.stroke();
+    ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.arc(0, -8, 19, -Math.PI * 0.6, Math.PI * 0.6); ctx.stroke();
+    ctx.strokeStyle = '#b07a3e'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(-1, -8, 19, -Math.PI * 0.6, Math.PI * 0.6); ctx.stroke();
+    const topX = 19 * Math.cos(-Math.PI * 0.6), topY = -8 + 19 * Math.sin(-Math.PI * 0.6);
+    const botX = 19 * Math.cos(Math.PI * 0.6), botY = -8 + 19 * Math.sin(Math.PI * 0.6);
+    const pullX = 6 - pull * 17;
+    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.moveTo(topX, topY); ctx.lineTo(pullX, -8); ctx.lineTo(botX, botY); ctx.stroke();
+    if (pull > 0.08) { /* 搭箭 */
+      ctx.strokeStyle = '#d8c9a8'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(pullX, -8); ctx.lineTo(24, -8); ctx.stroke();
+      ctx.fillStyle = '#cfd8e6';
+      ctx.beginPath(); ctx.moveTo(24, -10.4); ctx.lineTo(29, -8); ctx.lineTo(24, -5.6); ctx.fill();
+      ctx.fillStyle = '#e05a7a';
+      ctx.beginPath(); ctx.moveTo(pullX, -8); ctx.lineTo(pullX - 4, -11.5); ctx.lineTo(pullX - 1, -8); ctx.lineTo(pullX - 4, -4.5); ctx.fill();
+    }
+    ctx.fillStyle = '#5a3a22'; ctx.fillRect(-2.6, -12, 4.6, 8);
   } else if (job === 'thief') {
-    ctx.strokeStyle = '#cfd8e6'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(7, -14); ctx.stroke();
+    const blade = ctx.createLinearGradient(0, 0, 8, -16);
+    blade.addColorStop(0, '#aebdd2'); blade.addColorStop(1, '#eef4fc');
+    ctx.fillStyle = blade;
+    ctx.beginPath();
+    ctx.moveTo(-2, -2); ctx.lineTo(5, -15); ctx.lineTo(9.5, -17.5); ctx.lineTo(6.5, -9); ctx.lineTo(2.4, -1);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(90,110,140,.8)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = '#3a3a4a'; ctx.fillRect(-3.6, -3.4, 8, 2.8);
+    ctx.strokeStyle = '#22222e'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-1.5, 5.5); ctx.stroke();
   } else if (job === 'merchant') {
-    ctx.fillStyle = '#c98f3d';
-    ctx.beginPath(); ctx.ellipse(3, -8, 8, 10, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#ffd97a'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('$', 3, -4);
+    ctx.fillStyle = '#8a5a2b';
+    ctx.beginPath(); ctx.moveTo(-3, -13); ctx.quadraticCurveTo(0, -17, 3.5, -13); ctx.lineTo(2, -10); ctx.lineTo(-1.5, -10); ctx.closePath(); ctx.fill();
+    const sack = ctx.createRadialGradient(-2, -6, 2, 1, -3, 12);
+    sack.addColorStop(0, '#e0aa52'); sack.addColorStop(1, '#a86a2b');
+    ctx.fillStyle = sack;
+    ctx.beginPath(); ctx.ellipse(1, -2, 9, 10.5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(90,55,20,.7)'; ctx.lineWidth = 1.3; ctx.stroke();
+    ctx.fillStyle = '#ffd97a'; ctx.beginPath(); ctx.arc(1, -2, 5.4, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#b8860b'; ctx.lineWidth = 1.1; ctx.stroke();
+    ctx.fillStyle = '#8a5a10'; ctx.font = 'bold 8px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('$', 1, 1);
   }
+  /* 初心者：揮拳（無武器，手部已放大 + 弧光表現） */
   ctx.restore();
 }
 function drawHair(ctx, style, color) {
@@ -392,14 +779,15 @@ function drawHair(ctx, style, color) {
 }
 
 /* ---------------- 怪物繪製 ---------------- */
-function drawMonster(ctx, x, y, def, t, hurtFlash) {
+function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
   const size = def.size || 26;
   const s = size / 26;
   const hop = def.shape === 'blob' || def.shape === 'fly' ? Math.abs(Math.sin(t / 280 + x * 0.05)) * 5 : Math.sin(t / 350 + x * 0.03) * 1.6;
   ctx.save(); ctx.translate(x, y);
   ctx.fillStyle = 'rgba(0,0,0,.25)';
   ctx.beginPath(); ctx.ellipse(0, 3, size * 0.75, size * 0.24, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.translate(0, -hop); ctx.scale(s, s);
+  if (hurtFx) ctx.translate(hurtFx.dx || 0, 0); // 擊退視覺偏移
+  ctx.translate(0, -hop); ctx.scale(s * (hurtFx ? hurtFx.sx : 1), s * (hurtFx ? hurtFx.sy : 1));
   const col = hurtFlash ? '#ffffff' : (def.color || '#9a9a9a');
   ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineCap = 'round';
   const shape = { bird: 'fly', insect: 'fly', tree: 'plant', golem: 'biped', humanoid: 'biped', mushroom: 'blob', spider: 'beast' }[def.shape] || def.shape || 'blob';
@@ -871,7 +1259,26 @@ function handleWs(msg) {
       const hy = typeof msg.y === 'number' ? msg.y : (m ? m.y : char.y);
       addFloater(hx + rand(-14, 14), hy - 55, String(msg.damage) + (msg.crit ? '!' : ''),
         msg.crit ? '#ffcf3d' : (msg.playerId === playerId ? '#ffffff' : '#cfe2ff'), msg.crit ? 26 : 19);
-      if (m) m.hurtAt = performance.now(); // 與 drawWorld 的 rAF 時鐘一致
+      const aType = skillTypeById(msg.skillId);
+      let attackerX = char.x, attackerY = char.y, attackerJob = char.job;
+      if (msg.playerId === playerId) {
+        // 自己：doAttack 已觸發動畫就不重啟（避免節奏被打斷）；沒觸發過才補
+        if (!myAttackAnim || performance.now() - myAttackAnim.at > 160) triggerMyAttack(aType);
+      } else {
+        const ap = players.find((pp) => pp.id === msg.playerId);
+        if (ap) {
+          attackerX = ap.x; attackerY = ap.y; attackerJob = ap.job;
+          triggerPlayerAttack(ap.id, aType, hx >= ap.x ? 1 : -1);
+          spawnProjectile(ap.x, ap.y, hx, hy, ap.job, aType);
+        }
+      }
+      if (m) {
+        m.hurtAt = performance.now(); // 與 drawWorld 的 rAF 時鐘一致
+        m.hurtDir = hx >= attackerX ? 1 : -1;
+        m.hurtCrit = !!msg.crit;
+      }
+      spawnImpact(hx, hy, msg.crit, aType === 'aoe' ? '#c9a8ff' : undefined);
+      if (aType === 'aoe') spawnFx({ kind: 'ring', x: hx, y: hy, r: 95, dur: 420, color: '#c9a8ff' });
       break;
     }
     case 'reward': onReward(msg.exp || 0, msg.zeny || 0, msg.item || null, msg.monsterName || '', !!msg.partyShare);
@@ -982,6 +1389,7 @@ function onDamage(amount, monsterName) {
   if (!char || char.hp <= 0) return;
   const reduced = Math.max(1, Math.round(amount * 100 / (100 + derived.def * 2.2)));
   char.hp -= reduced;
+  myHurtAt = performance.now();
   addFloater(char.x + rand(-10, 10), char.y - 82, '-' + reduced, '#ff6b6b', 19);
   if (char.hp <= 0) {
     char.hp = 0;
@@ -1173,6 +1581,7 @@ function drawWorld(now) {
     else if (e.kind === 'npc') drawNpc(e.n, now);
     else drawPlayerEntity({ name: char.name, level: char.level, job: char.job, hairStyle: char.hairStyle, hairColor: char.hairColor, x: char.x, y: char.y, hp: char.hp, maxHp: derived.maxHp, secondJob: char.secondJob }, now, true);
   });
+  drawFx(now);
   // 飄字
   floaters = floaters.filter((f) => now - f.at < 1100);
   floaters.forEach((f) => {
@@ -1312,17 +1721,44 @@ function drawMonsterEntity(m, now) {
     ctx.strokeStyle = 'rgba(255,80,80,.9)'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.ellipse(m.x, m.y + 3, (def.size || 26) * 1.05, (def.size || 26) * 0.38, 0, 0, Math.PI * 2); ctx.stroke();
   }
-  drawMonster(ctx, m.x, m.y, def, now, m.hurtAt && now - m.hurtAt < 130);
+  let hurtFx = null;
+  if (m.hurtAt && now - m.hurtAt < 240) {
+    const k = Math.sin((now - m.hurtAt) / 240 * Math.PI);
+    const amp = m.hurtCrit ? 1.7 : 1;
+    hurtFx = { dx: (m.hurtDir || 1) * 7 * amp * k, sx: 1 + 0.13 * amp * k, sy: 1 - 0.16 * amp * k };
+  }
+  drawMonster(ctx, m.x, m.y, def, now, m.hurtAt && now - m.hurtAt < 130, hurtFx);
   const topY = m.y - (def.size || 26) * 2.15 - 16;
   const label = (def.boss ? '👑MVP ' : def.elite ? '⭐精英 ' : '') + def.name + ' Lv.' + def.level;
   nameTag(m.x, topY, label, def.boss ? '#ffd93d' : def.aggressive ? '#ff7b7b' : '#ffffff');
   hpBar(m.x, topY + 6, Math.max(46, (def.size || 26) * 1.7), m.maxHp ? m.hp / m.maxHp : 1, def.boss ? '#ffb02e' : '#e83a3a');
 }
 function drawPlayerEntity(p, now, isMe) {
-  const walk = isMe && moving ? walkPhase : 0;
+  let walk = 0, face = 1, attack = null, hurt = -1;
+  if (isMe) {
+    walk = moving ? walkPhase : 0;
+    face = facing;
+    attack = animState(myAttackAnim, now);
+    if (myHurtAt && now - myHurtAt < 300) hurt = (now - myHurtAt) / 300;
+  } else {
+    const anim = playerAnims[p.id];
+    attack = animState(anim, now);
+    if (attack && anim) face = anim.facing || 1;
+    // 依位置變化推測其他玩家走路動畫
+    const st = playerWalkState[p.id] || (playerWalkState[p.id] = { x: p.x, y: p.y, phase: 0, at: now });
+    const moved = Math.hypot(p.x - st.x, p.y - st.y);
+    if (moved > 1.2) {
+      st.phase += moved * 0.055;
+      if (!attack) face = p.x >= st.x ? 1 : -1;
+      st.face = face;
+      walk = st.phase;
+    } else if (st.face && !attack) face = st.face;
+    st.x = p.x; st.y = p.y; st.at = now;
+  }
   drawCharacter(ctx, p.x, p.y, 1, {
     hairStyle: p.hairStyle || 0, hairColor: p.hairColor || HAIR_COLORS[1],
-    job: p.job || 'novice', facing: isMe ? facing : 1, walk, secondJob: !!p.secondJob
+    job: p.job || 'novice', facing: face, walk, secondJob: !!p.secondJob,
+    attack, hurt, idle: now + (isMe ? 0 : (p.id || 0) * 137)
   });
   nameTag(p.x, p.y - 92, (isMe ? '▼ ' : '') + p.name,
     isMe ? '#ffe27a' : (isPartyMember(p.id) ? '#7be495' : '#6db3ff'),
@@ -1332,7 +1768,7 @@ function drawPlayerEntity(p, now, isMe) {
   if (b && Date.now() < b.until) drawBubble(p.x, p.y - 112, b.text);
 }
 function drawNpc(n, now) {
-  drawCharacter(ctx, n.x, n.y, 1, { hairStyle: n.hairStyle, hairColor: n.hairColor, job: n.job, walk: Math.sin(now / 900 + n.x) * 0.4 });
+  drawCharacter(ctx, n.x, n.y, 1, { hairStyle: n.hairStyle, hairColor: n.hairColor, job: n.job, idle: now + n.x });
   nameTag(n.x, n.y - 92, n.name, '#a8e6a1', 'NPC');
   if (char && Math.hypot(char.x - n.x, char.y - n.y) < 120) drawBubble(n.x, n.y - 112, n.line);
 }
@@ -1350,6 +1786,89 @@ function drawBubble(x, y, text) {
 function addFloater(x, y, text, color, size) {
   floaters.push({ x, y, text, color: color || '#fff', size: size || 18, at: performance.now() });
   if (floaters.length > 40) floaters.shift();
+}
+/* ---------------- 攻擊動畫 / 特效觸發 ---------------- */
+function attackDur(type) {
+  return type === 'aoe' ? 430 : (type === 'heal' || type === 'buff') ? 460 : type === 'attack' ? 360 : 300;
+}
+function triggerMyAttack(type) {
+  myAttackAnim = { at: performance.now(), dur: attackDur(type), type: type || 'normal' };
+}
+function triggerPlayerAttack(id, type, faceDir) {
+  if (id == null) return;
+  playerAnims[id] = { at: performance.now(), dur: attackDur(type), type: type || 'normal', facing: faceDir || 1 };
+}
+function animState(anim, now) {
+  if (!anim) return null;
+  const age = now - anim.at;
+  if (age < 0 || age > anim.dur) return null;
+  return { t: age / anim.dur, type: anim.type };
+}
+function skillTypeById(id) {
+  if (!id) return 'normal';
+  const sk = DATA.skills.find((x) => x.id === id);
+  return sk ? (sk.type || 'attack') : 'attack';
+}
+function spawnFx(e) {
+  e.at = performance.now();
+  fxEffects.push(e);
+  if (fxEffects.length > 60) fxEffects.shift();
+}
+/* 遠程職業投射物：弓箭 / 魔法彈 / 光彈 */
+function spawnProjectile(fromX, fromY, toX, toY, job, type) {
+  if (job !== 'archer' && job !== 'mage' && job !== 'acolyte') return;
+  spawnFx({
+    kind: 'projectile', x1: fromX, y1: fromY - 46, x2: toX, y2: toY - 34,
+    dur: 190, arrow: job === 'archer',
+    color: job === 'mage' ? (type === 'aoe' ? '#c9a8ff' : '#a678ff') : job === 'acolyte' ? '#ffe9a0' : '#e8dcc0'
+  });
+}
+function spawnImpact(x, y, crit, color) {
+  spawnFx({ kind: 'impact', x, y: y - 36, dur: crit ? 320 : 230, crit: !!crit, color: color || '#fff2c8' });
+}
+function drawFx(now) {
+  fxEffects = fxEffects.filter((e) => now - e.at < e.dur);
+  fxEffects.forEach((e) => {
+    const t = clamp((now - e.at) / e.dur, 0, 1);
+    if (e.kind === 'projectile') {
+      const x = lerpN(e.x1, e.x2, t), y = lerpN(e.y1, e.y2, t) - Math.sin(t * Math.PI) * 14;
+      const ang = Math.atan2(e.y2 - e.y1, e.x2 - e.x1);
+      ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+      if (e.arrow) {
+        ctx.strokeStyle = '#e8dcc0'; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(-13, 0); ctx.lineTo(9, 0); ctx.stroke();
+        ctx.fillStyle = '#cfd8e6';
+        ctx.beginPath(); ctx.moveTo(9, -3); ctx.lineTo(15, 0); ctx.lineTo(9, 3); ctx.fill();
+        ctx.fillStyle = '#e05a7a';
+        ctx.beginPath(); ctx.moveTo(-13, 0); ctx.lineTo(-18, -4); ctx.lineTo(-15, 0); ctx.lineTo(-18, 4); ctx.fill();
+      } else {
+        ctx.fillStyle = e.color; ctx.globalAlpha = 0.35;
+        ctx.beginPath(); ctx.arc(-6, 0, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.beginPath(); ctx.arc(0, 0, 5.4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(1.4, -1.4, 2.2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    } else if (e.kind === 'impact') {
+      const R = (e.crit ? 30 : 20) * (0.35 + t * 0.9);
+      ctx.strokeStyle = e.color; ctx.globalAlpha = 0.85 * (1 - t);
+      ctx.lineWidth = e.crit ? 4 : 3; ctx.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI / 3 + 0.4;
+        ctx.beginPath();
+        ctx.moveTo(e.x + Math.cos(a) * R * 0.45, e.y + Math.sin(a) * R * 0.45);
+        ctx.lineTo(e.x + Math.cos(a) * R, e.y + Math.sin(a) * R);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    } else if (e.kind === 'ring') {
+      ctx.strokeStyle = e.color; ctx.globalAlpha = 0.75 * (1 - t);
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.ellipse(e.x, e.y, e.r * (0.3 + t), e.r * 0.38 * (0.3 + t), 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  });
 }
 function drawMinimap() {
   const mm = $('minimap'); if (!mm || !char) return;
@@ -1510,9 +2029,11 @@ function castSkill(skill, manual) {
     if (char.hp >= derived.maxHp * 0.98) { if (manual) toast('HP 已滿'); return false; }
     const heal = Math.round(derived.maxHp * (char.job === 'acolyte' ? 0.45 : 0.22) + derived.matk * 1.2);
     char.hp = clamp(char.hp + heal, 0, derived.maxHp);
+    triggerMyAttack('heal');
     addFloater(char.x, char.y - 92, '💚 +' + heal, '#7be495', 20);
   } else if (skill.type === 'buff') {
     buffUntil = now + 30000;
+    triggerMyAttack('buff');
     calcDerived();
     addFloater(char.x, char.y - 92, '🌟 ' + skill.name + '!', '#ffe27a', 19);
     systemChat('🌟 施放' + skill.name + '，30 秒內攻擊與防禦提升 20%。');
@@ -1547,6 +2068,10 @@ function doAttack(target, skill) {
   const now = Date.now();
   lastAttackAt = now;
   facing = target.x >= char.x ? 1 : -1;
+  const aType = skill ? (skill.type || 'attack') : 'normal';
+  triggerMyAttack(aType);
+  spawnProjectile(char.x, char.y, target.x, target.y, char.job, aType);
+  if (aType === 'aoe') spawnFx({ kind: 'ring', x: target.x, y: target.y, r: 95, dur: 430, color: '#c9a8ff' });
   if (!localMode && wsOpen) {
     sendMove(true); // 先同步最新位置，伺服器距離判定才不會用到舊座標
     wsSend({ type: 'attack', monsterId: target.id, skillId: skill ? skill.id : undefined });
@@ -1565,6 +2090,8 @@ function doAttack(target, skill) {
     : [target];
   victims.forEach((v) => {
     v.hp -= dmg; v.hurtAt = performance.now();
+    v.hurtDir = v.x >= char.x ? 1 : -1; v.hurtCrit = crit;
+    spawnImpact(v.x, v.y, crit, aType === 'aoe' ? '#c9a8ff' : undefined);
     addFloater(v.x + rand(-12, 12), v.y - 58, String(dmg) + (crit ? '!' : ''), crit ? '#ffcf3d' : '#ffffff', crit ? 26 : 19);
     if (v.hp <= 0) {
       const vd = monsterDef(v.defId) || def;
