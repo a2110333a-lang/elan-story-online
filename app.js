@@ -164,6 +164,18 @@ function normalizeSave(s) {
     c.potions = Object.assign({ red: 0, orange: 0, blue: 0 }, c.potions || {});
     c.settings = Object.assign({ autoHpPct: 80, autoSpPct: 30, autoBlue: true, targetMonsters: [], autoSkills: {} }, c.settings || {});
     c.equipped = Object.assign(emptyEquipped(), c.equipped || {}); // 舊存檔補齊新欄位，舊武器/盔甲保留
+    // 修正舊版把頭盔/盾牌/項鍊等都塞進盔甲欄的問題：依物品類型搬回正確欄位
+    if (Array.isArray(c.inventory)) {
+      EQUIP_TYPES.forEach((slot) => {
+        const uidEq = c.equipped[slot];
+        if (!uidEq) return;
+        const it = c.inventory.find((i) => i.uid === uidEq);
+        if (it && EQUIP_TYPES.includes(it.type) && it.type !== slot) {
+          if (!c.equipped[it.type]) c.equipped[it.type] = uidEq;
+          c.equipped[slot] = null;
+        }
+      });
+    }
     c.warehouse = Object.assign({ items: [], zeny: 0 }, c.warehouse || {});
     if (!Array.isArray(c.inventory)) c.inventory = [];
     if (!Array.isArray(c.warehouse.items)) c.warehouse.items = [];
