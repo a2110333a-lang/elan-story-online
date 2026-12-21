@@ -191,7 +191,7 @@ function backupSaveLocal() {
 // 開著自動戰鬥（野外）時持續更新離線打怪旗標，startedAt 約等於最後在線時刻；
 // 關頁面後伺服器依此結算離線收益（上限 8 小時）。
 function touchOfflineAuto() {
-  if (!char) return;
+  if (!char || document.hidden) return;
   if (autoBattle && char.map !== 'town' && char.hp > 0) {
     char.offlineAuto = { on: true, map: char.map, startedAt: Date.now() };
   }
@@ -241,7 +241,32 @@ function flushSave() {
 }
 window.addEventListener('beforeunload', flushSave);
 window.addEventListener('pagehide', flushSave);
-document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
+let hiddenAt = 0, settlingResume = false;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); flushSave(); return; }
+  // 切回遊戲畫面：離開超過 1 分鐘且開著自動戰鬥，向伺服器結算離線打怪
+  if (!inGame || !token || !saveLoaded || !autoBattle || settlingResume) return;
+  if (!hiddenAt || Date.now() - hiddenAt < 60000) return;
+  settlingResume = true;
+  (async () => {
+    try {
+      const { ok, data } = await apiFetch('/api/save', { headers: { Authorization: 'Bearer ' + token } });
+      if (ok && data && data.save) {
+        const slot = save.activeSlot;
+        const fresh = normalizeSave(data.save);
+        const freshChar = fresh.characters[slot];
+        if (freshChar && freshChar.offlineReport) {
+          save = fresh; char = freshChar;
+          calcDerived(); buildHotbar(); updateHud(); sendJoin(true);
+          offlineSettlement();
+        }
+      }
+    } catch (e) { /* 結算失敗下次登入再結算 */ }
+    settlingResume = false;
+    hiddenAt = 0;
+    scheduleSave(); // 恢復 heartbeat，繼續累積下一次離線
+  })();
+});
 // 每 15 秒自動存檔一次，長時間掛機也不怕
 setInterval(() => { if (inGame && save && token) scheduleSave(); }, 15000);
 
