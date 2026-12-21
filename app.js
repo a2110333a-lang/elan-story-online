@@ -3199,6 +3199,13 @@ function panelBag() {
         '<button class="btn small" data-action="potion" data-k="' + k + '">使用</button></div>').join('') + '</div>';
   html += '<h3 class="section-title">背包（' + char.inventory.length + ' 件）</h3>';
   if (!char.inventory.length) html += '<p class="muted">背包是空的。去商店買裝備，或打怪掉寶！</p>';
+  // 同名同精煉同卡片的物品數量（供一鍵全賣）
+  const sameKey = (it) => it.name + '|' + (it.refine || 0) + '|' + (it.card ? it.card.name : '');
+  const sameCounts = {};
+  char.inventory.forEach((it) => {
+    if (char.equipped.weapon === it.uid || char.equipped.armor === it.uid) return;
+    sameCounts[sameKey(it)] = (sameCounts[sameKey(it)] || 0) + 1;
+  });
   char.inventory.forEach((it) => {
     const equipped = char.equipped.weapon === it.uid || char.equipped.armor === it.uid;
     html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
@@ -3208,6 +3215,8 @@ function panelBag() {
     if ((it.type === 'weapon' || it.type === 'armor') && !equipped)
       html += '<button class="btn primary" data-action="equip" data-uid="' + it.uid + '">裝備</button>';
     if (!equipped) html += '<button class="btn" data-action="sell" data-uid="' + it.uid + '">賣出</button>';
+    if (!equipped && sameCounts[sameKey(it)] > 1)
+      html += '<button class="btn" data-action="sellall" data-uid="' + it.uid + '">全賣 ×' + sameCounts[sameKey(it)] + '</button>';
     html += '</div>';
   });
   return html;
@@ -3586,6 +3595,22 @@ function handleAction(d) {
         char.zeny += sellPrice(it);
         sfxCoin();
         char.inventory = char.inventory.filter((i) => i.uid !== d.uid);
+      }
+      break;
+    }
+    case 'sellall': {
+      const it = findItem(d.uid);
+      if (!it) break;
+      const key = (x) => x.name + '|' + (x.refine || 0) + '|' + (x.card ? x.card.name : '');
+      const group = char.inventory.filter((x) => key(x) === key(it) &&
+        char.equipped.weapon !== x.uid && char.equipped.armor !== x.uid);
+      const total = group.reduce((sum, x) => sum + sellPrice(x), 0);
+      if (group.length > 1 && confirm('賣出全部 ' + group.length + ' 件「' + itemName(it) + '」，共換取 ' + fmt(total) + ' Zeny？')) {
+        char.zeny += total;
+        sfxCoin();
+        const uids = new Set(group.map((x) => x.uid));
+        char.inventory = char.inventory.filter((x) => !uids.has(x.uid));
+        toast('賣出 ' + group.length + ' 件，獲得 ' + fmt(total) + ' Zeny');
       }
       break;
     }
