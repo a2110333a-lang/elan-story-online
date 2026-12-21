@@ -299,7 +299,7 @@ document.addEventListener('visibilitychange', () => {
 function settleOnReturn() {
   // 切回遊戲畫面：離開超過 1 分鐘且開著自動戰鬥，向伺服器結算離線打怪
   if (!inGame || !token || !saveLoaded || !autoBattle || settlingResume) return;
-  if (!hiddenAt || Date.now() - hiddenAt < 60000) return;
+  if (!hiddenAt || Date.now() - hiddenAt < 30000) return;
   settlingResume = true;
   (async () => {
     try {

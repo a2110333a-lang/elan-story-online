@@ -1437,16 +1437,16 @@ async function offlineAutoTick() {
       let changed = false;
       for (const c of save.characters) {
         if (!c || !c.offlineAuto || !c.offlineAuto.on) continue;
-        const stale = now - numSim(c.offlineAuto.startedAt, 0) > 45000;
+        const stale = now - numSim(c.offlineAuto.startedAt, 0) > 20000;
         if (onlineIds.has(userId) && !stale) continue; // 正在玩，心跳正常
-        if (simulateOfflineAuto(c, now, { minSec: 30, keepGoing: true, mergeReport: true })) changed = true;
+        if (simulateOfflineAuto(c, now, { minSec: 15, keepGoing: true, mergeReport: true })) changed = true;
       }
       if (changed) { save.savedAt = now; await putSave(userId, save); }
     }
   } catch (e) { console.error('[offline-tick]', e.message); }
   offlineTickRunning = false;
 }
-setInterval(offlineAutoTick, 60000).unref();
+setInterval(offlineAutoTick, 20000).unref();
 setInterval(aiTick, AI_TICK_MS).unref();
 setInterval(broadcastMonsters, 250).unref(); // 與 AI tick 同步，配合前端插值追怪不跳
 
