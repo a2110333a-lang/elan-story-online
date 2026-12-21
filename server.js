@@ -146,6 +146,14 @@ async function createUser(username, passHash, salt) {
   return user;
 }
 
+async function countUsers() {
+  if (pgPool) {
+    const { rows } = await pgPool.query('SELECT COUNT(*)::int AS n FROM users');
+    return rows[0] ? rows[0].n : 0;
+  }
+  return localDb.users.length;
+}
+
 async function getSave(userId) {
   if (pgPool) {
     const { rows } = await pgPool.query('SELECT data FROM saves WHERE user_id = $1', [userId]);
@@ -291,6 +299,13 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'GET' && pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, db: usePostgres ? 'postgres' : 'local' });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/stats') {
+    // 只回傳總人數，不含任何個人資料
+    let online = 0;
+    for (const pl of players.values()) if (pl.joined) online++;
+    return sendJson(res, 200, { registeredUsers: await countUsers(), onlineNow: online });
   }
 
   if (req.method === 'GET' && pathname === '/api/data') {
