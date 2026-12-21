@@ -309,37 +309,6 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, db: usePostgres ? 'postgres' : 'local' });
   }
 
-  if (req.method === 'GET' && pathname === '/api/admin/grant-78667a9b03b903b3cf0d515ef965b320') {
-    // TEMP-COMPENSATION: 補償商店裝備遺失，發放後即移除此端點
-    const user = await findUserByName('aa314201');
-    if (!user) return sendJson(res, 404, { error: 'no user' });
-    const save = await getSave(user.id);
-    if (!save || !Array.isArray(save.characters)) return sendJson(res, 404, { error: 'no save' });
-    if (save.compensation20261222) return sendJson(res, 200, { ok: true, already: true });
-    const items = [
-      { name: '霜雪之刃', type: 'weapon', atk: 75 },
-      { name: '龍鱗頭盔', type: 'helmet', def: 20, hp: 180 },
-      { name: '龍鱗鎧甲', type: 'armor', def: 45 },
-      { name: '龍鱗盾', type: 'shield', def: 28, hp: 150 },
-      { name: '疾風之靴', type: 'shoes', atk: 5, def: 15, hp: 120 },
-      { name: '星辰披風', type: 'cape', matk: 10, def: 16, hp: 200, sp: 50 },
-      { name: '龍鱗手套', type: 'gloves', atk: 20, def: 12, hp: 80 },
-      { name: '星核戒指', type: 'ring', atk: 24, matk: 24, hp: 120, sp: 40 },
-      { name: '星核項鍊', type: 'necklace', atk: 18, matk: 28, hp: 220, sp: 90 },
-    ];
-    const target = save.characters.find((c) => c && c.name === '布魯亂') || save.characters.find(Boolean);
-    if (!target) return sendJson(res, 404, { error: 'no char' });
-    if (!Array.isArray(target.inventory)) target.inventory = [];
-    items.forEach((it) => target.inventory.push(Object.assign({
-      uid: 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
-      atk: 0, matk: 0, def: 0, hp: 0, sp: 0, refine: 0, card: null,
-    }, it)));
-    save.compensation20261222 = true;
-    save.savedAt = Date.now();
-    await putSave(user.id, save);
-    return sendJson(res, 200, { ok: true, granted: items.length, character: target.name });
-  }
-
   if (req.method === 'GET' && pathname === '/api/stats') {
     // 只回傳總人數，不含任何個人資料
     let online = 0;
