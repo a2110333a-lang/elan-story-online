@@ -163,6 +163,14 @@ async function getSave(userId) {
   return entry ? entry.data : null;
 }
 
+async function getAllSaves() {
+  if (pgPool) {
+    const { rows } = await pgPool.query('SELECT user_id, data FROM saves');
+    return rows.map((r) => ({ userId: r.user_id, save: r.data }));
+  }
+  return Object.entries(localDb.saves).map(([userId, e]) => ({ userId: Number(userId), save: e.data }));
+}
+
 async function putSave(userId, save) {
   if (pgPool) {
     await pgPool.query(
@@ -790,16 +798,18 @@ function questProgressSim(c, def) {
   }
 }
 
-function simulateOfflineAuto(c, now) {
+function simulateOfflineAuto(c, now, opts) {
+  opts = opts || {};
   const flag = c.offlineAuto;
   if (!flag || !flag.on) return null;
   const startedAt = numSim(flag.startedAt, 0);
   // 異常時間（未來/無效）直接清除旗標，不給收益也不留報告
   if (!startedAt || startedAt > now + 60000) { c.offlineAuto = null; return null; }
   const elapsedSec = Math.floor((now - startedAt) / 1000);
-  if (elapsedSec < OFFLINE_AUTO_MIN_SEC) return null; // 太短先不結算，旗標保留
+  if (elapsedSec < (opts.minSec != null ? opts.minSec : OFFLINE_AUTO_MIN_SEC)) return null; // 太短先不結算，旗標保留
   c.offlineAuto = null; // 先清除，確保只結算一次
-  const cappedSec = Math.min(elapsedSec, OFFLINE_AUTO_MAX_SEC);
+  const alreadySec = numSim(flag.totalSec, 0);
+  const cappedSec = Math.min(elapsedSec, Math.max(0, OFFLINE_AUTO_MAX_SEC - alreadySec));
   const map = typeof flag.map === 'string' ? flag.map : c.map;
   const report = {
     minutes: 0, kills: 0, exp: 0, zeny: 0, items: [], potionsUsed: 0,
@@ -905,7 +915,22 @@ function simulateOfflineAuto(c, now) {
   report.minutes = Math.round((cappedSec - remaining) / 60);
   report.leveledTo = c.level;
   c.lastSeen = now;
+  const prev = (c.offlineReport && typeof c.offlineReport === 'object') ? c.offlineReport : null;
+  if (prev && opts.mergeReport) {
+    report.minutes += prev.minutes || 0;
+    report.kills += prev.kills || 0;
+    report.exp += prev.exp || 0;
+    report.zeny += prev.zeny || 0;
+    report.potionsUsed += prev.potionsUsed || 0;
+    report.items = (prev.items || []).concat(report.items).slice(-60);
+    report.leveledFrom = prev.leveledFrom != null ? prev.leveledFrom : report.leveledFrom;
+  }
   c.offlineReport = report;
+  // 伺服器持續掛機：沒停下原因且未滿 8 小時就續掛，下一分鐘再結算一段
+  if (opts.keepGoing && c.map !== 'town' && alreadySec + cappedSec < OFFLINE_AUTO_MAX_SEC &&
+      !(report.stoppedReason && /藥水|沒有適合/.test(report.stoppedReason))) {
+    c.offlineAuto = { on: true, map, startedAt: now, totalSec: alreadySec + cappedSec };
+  }
   return report;
 }
 
@@ -1381,6 +1406,32 @@ function aiTick() {
   }
 }
 
+// 伺服器持續掛機：每分鐘替離線（或切到背景、心跳停止）的自動戰鬥角色結算一段收益，
+// 經驗/金幣/掉落直接進存檔；玩家回來時看到累積報告。伺服器休眠期間則於下次登入一次結算。
+let offlineTickRunning = false;
+async function offlineAutoTick() {
+  if (offlineTickRunning) return;
+  offlineTickRunning = true;
+  try {
+    const now = Date.now();
+    const onlineIds = new Set();
+    for (const pl of players.values()) if (pl.joined) onlineIds.add(pl.userId);
+    const all = await getAllSaves();
+    for (const { userId, save } of all) {
+      if (!save || !Array.isArray(save.characters)) continue;
+      let changed = false;
+      for (const c of save.characters) {
+        if (!c || !c.offlineAuto || !c.offlineAuto.on) continue;
+        const stale = now - numSim(c.offlineAuto.startedAt, 0) > 90000;
+        if (onlineIds.has(userId) && !stale) continue; // 正在玩，心跳正常
+        if (simulateOfflineAuto(c, now, { minSec: 30, keepGoing: true, mergeReport: true })) changed = true;
+      }
+      if (changed) { save.savedAt = now; await putSave(userId, save); }
+    }
+  } catch (e) { console.error('[offline-tick]', e.message); }
+  offlineTickRunning = false;
+}
+setInterval(offlineAutoTick, 60000).unref();
 setInterval(aiTick, AI_TICK_MS).unref();
 setInterval(broadcastMonsters, 250).unref(); // 與 AI tick 同步，配合前端插值追怪不跳
 

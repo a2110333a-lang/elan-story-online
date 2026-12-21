@@ -268,7 +268,7 @@ document.addEventListener('visibilitychange', () => {
   })();
 });
 // 每 15 秒自動存檔一次，長時間掛機也不怕
-setInterval(() => { if (inGame && save && token) scheduleSave(); }, 15000);
+setInterval(() => { if (inGame && save && token && !document.hidden) scheduleSave(); }, 15000);
 
 /* ---------------- 屬性推導 ---------------- */
 function equippedItem(slot) {
