@@ -2942,14 +2942,8 @@ function autoPickTarget() {
     if (!autoTargetValid(m)) return;
     const def = monsterDef(m.defId);
     const d = Math.hypot(m.x - char.x, m.y - char.y);
-    // 評分選怪（越低越好）：距離為主，等級差懲罰，避免跑去打過高等級怪；
-    // 等級太低經驗差也略扣分；殘血的怪優先收尾。
-    let score = d + (m.hp / Math.max(1, m.maxHp)) * 30;
-    if (!wanted.length) {
-      const diff = def.level - char.level;
-      if (diff > 0) score += diff * 160;
-      else if (diff < -6) score += (-diff - 6) * 30;
-    }
+    // 選最近的怪（殘血優先收尾），不依等級偏好，附近有什麼打什麼
+    const score = d + (m.hp / Math.max(1, m.maxHp)) * 30;
     if (score < bestScore) { bestScore = score; best = m; }
   });
   return best;
