@@ -164,6 +164,15 @@ function normalizeSave(s) {
     c.potions = Object.assign({ red: 0, orange: 0, blue: 0 }, c.potions || {});
     c.settings = Object.assign({ autoHpPct: 80, autoSpPct: 30, autoBlue: true, targetMonsters: [], autoSkills: {} }, c.settings || {});
     c.equipped = Object.assign(emptyEquipped(), c.equipped || {}); // 舊存檔補齊新欄位，舊武器/盔甲保留
+    // 依名稱修正舊物品類型（例如更新前掉的古木盾被記成盔甲）
+    if (Array.isArray(c.inventory) && typeof DATA !== 'undefined' && DATA.shop) {
+      const typeByName = {};
+      DATA.shop.forEach((x) => { if (EQUIP_TYPES.includes(x.type)) typeByName[x.name] = x.type; });
+      (DATA.monsters || []).forEach((m) => { if (m.drop && EQUIP_TYPES.includes(m.drop.type)) typeByName[m.drop.name] = m.drop.type; });
+      c.inventory.forEach((it) => {
+        if (it && typeByName[it.name] && EQUIP_TYPES.includes(it.type)) it.type = typeByName[it.name];
+      });
+    }
     // 修正舊版把頭盔/盾牌/項鍊等都塞進盔甲欄的問題：依物品類型搬回正確欄位
     if (Array.isArray(c.inventory)) {
       EQUIP_TYPES.forEach((slot) => {
