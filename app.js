@@ -3629,11 +3629,19 @@ function refineCost(it) { return Math.round(150 * Math.pow((it.refine || 0) + 1,
 function refineRate(it) { return clamp(92 - (it.refine || 0) * 8, 18, 92); }
 function panelRefine() {
   let html = '<p>💰 ' + fmt(char.zeny) + '　<span class="muted">精煉 +1～+10，每級提升裝備攻防 12%。失敗精煉等級 -1（裝備不會消失）。商人/鐵匠成功率 +10%。</span></p>';
-  const gear = char.inventory.filter((i) => EQUIP_TYPES.includes(i.type));
+  // 裝備中的排最前面（依欄位順序），方便直接衝裝
+  const gear = char.inventory.filter((i) => EQUIP_TYPES.includes(i.type))
+    .sort((a, b) => {
+      const ea = isEquippedItem(a) ? EQUIP_TYPES.indexOf(a.type) : 99;
+      const eb = isEquippedItem(b) ? EQUIP_TYPES.indexOf(b.type) : 99;
+      return ea - eb;
+    });
   if (!gear.length) html += '<p class="muted">沒有可精煉的裝備，先去商店買裝備。</p>';
   gear.forEach((it) => {
     const maxed = (it.refine || 0) >= 10;
     html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
+      '<span class="tag">' + (SLOT_NAMES[it.type] || it.type) + '</span>' +
+      (isEquippedItem(it) ? '<span class="tag gold">裝備中</span>' : '') +
       '<div class="sub">' + esc(itemLabel(it)) + (maxed ? '　已達最高精煉' :
         '　成功率 ' + Math.min(98, refineRate(it) + (char.job === 'merchant' ? 10 : 0)) + '%　費用 ' + fmt(refineCost(it)) + ' Zeny') + '</div></div>' +
       '<button class="btn primary" data-action="refine" data-uid="' + it.uid + '"' +
