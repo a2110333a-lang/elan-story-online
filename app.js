@@ -1759,16 +1759,10 @@ function mergeMonsters(list) {
     return Object.assign({}, nm, { tx: nm.x, ty: nm.y });
   });
   if (targetMonsterId && !monsters.some((m) => m.id === targetMonsterId && m.hp > 0)) {
-    let next = null;
-    if (oldTarget && char) {
-      let bestD = Infinity;
-      monsters.filter((m) => m.defId === oldTarget.defId && m.map === char.map && m.hp > 0).forEach((m) => {
-        const d = Math.hypot(m.x - char.x, m.y - char.y);
-        if (d < bestD) { bestD = d; next = m; }
-      });
-    }
-    targetMonsterId = next ? next.id : null;
-    if (manualTargetId && manualTargetId !== targetMonsterId) manualTargetId = targetMonsterId;
+    // 目標死亡/消失：清空目標，交給自動選怪重新挑（打最近的、輪換種類），
+    // 不要自動改鎖同種類，否則會一直打同一種怪。
+    targetMonsterId = null;
+    manualTargetId = null;
   }
 }
 function handleWs(msg) {
