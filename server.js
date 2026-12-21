@@ -939,7 +939,9 @@ function settleOfflineAuto(save, now) {
   if (!save || !Array.isArray(save.characters)) return false;
   let changed = false;
   save.characters.forEach((c) => {
-    if (c && simulateOfflineAuto(c, now)) changed = true;
+    // mergeReport：伺服器每分鐘已累積的報告不能被最後一段結算蓋掉；
+    // 已有累積報告時，最後不足 1 分鐘的尾段也一併結算，避免切回畫面時被 heartbeat 洗掉
+    if (c && simulateOfflineAuto(c, now, { mergeReport: true, minSec: c.offlineReport ? 20 : undefined })) changed = true;
   });
   return changed;
 }
