@@ -154,16 +154,6 @@ async function countUsers() {
   return localDb.users.length;
 }
 
-// TEMP-ADMIN-LIST: 暫時查詢用，查完即移除
-async function listUsersBrief() {
-  if (pgPool) {
-    const { rows } = await pgPool.query(
-      'SELECT u.username, u.created_at, s.data FROM users u LEFT JOIN saves s ON s.user_id = u.id ORDER BY u.id');
-    return rows;
-  }
-  return localDb.users.map((u) => ({ username: u.username, created_at: u.created_at, data: (localDb.saves[String(u.id)] || {}).data || null }));
-}
-
 async function getSave(userId) {
   if (pgPool) {
     const { rows } = await pgPool.query('SELECT data FROM saves WHERE user_id = $1', [userId]);
@@ -309,16 +299,6 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'GET' && pathname === '/api/health') {
     return sendJson(res, 200, { ok: true, db: usePostgres ? 'postgres' : 'local' });
-  }
-
-  if (req.method === 'GET' && pathname === '/api/stats/users') {
-    const rows = await listUsersBrief();
-    const users = rows.map((r) => {
-      const chars = r.data && Array.isArray(r.data.characters) ? r.data.characters.filter(Boolean) : [];
-      return { username: r.username, createdAt: r.created_at,
-        characters: chars.map((c) => ({ name: c.name, level: c.level, job: c.job })) };
-    });
-    return sendJson(res, 200, { users });
   }
 
   if (req.method === 'GET' && pathname === '/api/stats') {
