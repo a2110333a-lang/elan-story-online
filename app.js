@@ -2935,6 +2935,7 @@ function autoTargetValid(m) {
   if (wanted.length) return wanted.includes(m.defId);
   return true; // 未指定獵物：全部怪都打（含菁英/BOSS/高等級）
 }
+let lastAutoDefId = null;
 function autoPickTarget() {
   const wanted = char.settings.targetMonsters || [];
   let best = null, bestScore = Infinity;
@@ -2943,7 +2944,7 @@ function autoPickTarget() {
     const def = monsterDef(m.defId);
     const d = Math.hypot(m.x - char.x, m.y - char.y);
     // 選最近的怪（殘血優先收尾），不依等級偏好，附近有什麼打什麼
-    const score = d + (m.hp / Math.max(1, m.maxHp)) * 30;
+    const score = d + (m.hp / Math.max(1, m.maxHp)) * 30 + (m.defId === lastAutoDefId ? 350 : 0);
     if (score < bestScore) { bestScore = score; best = m; }
   });
   return best;
@@ -3025,7 +3026,7 @@ function gameTick(frameNow) {
   // 自動戰鬥選目標（手動點地面移動期間暫停，到達後再接手）
   if (autoBattle && char.hp > 0 && !autoMoveSuppress && !currentTarget()) {
     const t = autoPickTarget();
-    if (t) { targetMonsterId = t.id; autoStandbyAt = 0; updateHud(); }
+    if (t) { targetMonsterId = t.id; lastAutoDefId = t.defId; autoStandbyAt = 0; updateHud(); }
     else if (now - autoStandbyAt > 15000) {
       autoStandbyAt = now;
       const wanted = char.settings.targetMonsters || [];
