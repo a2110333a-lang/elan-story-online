@@ -25,39 +25,39 @@ const maps = [
 const monsters = [
   // ---- 青青草原 plains（Lv1-10）----
   { id: 'slime', name: '史萊姆', map: 'plains', level: 1, hp: 45, atk: 6, def: 1, exp: 12, zeny: 8, aggressive: false, color: '#6fd66f', size: 22, shape: 'blob', dropChance: 0.12, cardChance: 0.01, drop: { name: '史萊姆凝膠劍', type: 'weapon', atk: 4, def: 0 } },
-  { id: 'mushroom', name: '蘑菇怪', map: 'plains', level: 3, hp: 70, atk: 9, def: 2, exp: 20, zeny: 14, aggressive: false, color: '#e07a5f', size: 24, shape: 'mushroom', dropChance: 0.12, cardChance: 0.01, drop: { name: '蘑菇帽', type: 'armor', atk: 0, def: 3 } },
-  { id: 'wild_rabbit', name: '野兔', map: 'plains', level: 5, hp: 90, atk: 12, def: 3, exp: 32, zeny: 20, aggressive: false, color: '#d9c7a7', size: 20, shape: 'beast', dropChance: 0.1, cardChance: 0.01, drop: { name: '兔毛外套', type: 'armor', atk: 0, def: 4 } },
+  { id: 'mushroom', name: '蘑菇怪', map: 'plains', level: 3, hp: 70, atk: 9, def: 2, exp: 20, zeny: 14, aggressive: false, color: '#e07a5f', size: 24, shape: 'mushroom', dropChance: 0.12, cardChance: 0.01, drop: { name: '蘑菇帽', type: 'helmet', atk: 0, def: 3, hp: 15 } },
+  { id: 'wild_rabbit', name: '野兔', map: 'plains', level: 5, hp: 90, atk: 12, def: 3, exp: 32, zeny: 20, aggressive: false, color: '#d9c7a7', size: 20, shape: 'beast', dropChance: 0.1, cardChance: 0.01, drop: { name: '兔毛靴', type: 'shoes', atk: 0, def: 4, hp: 30 } },
   // 小蜜蜂：不會主動攻擊，只有被攻擊後才反擊攻擊者。
   { id: 'bee', name: '小蜜蜂', map: 'plains', level: 8, hp: 130, atk: 18, def: 4, exp: 55, zeny: 35, aggressive: false, color: '#f2c94c', size: 18, shape: 'insect', dropChance: 0.1, cardChance: 0.015, drop: { name: '蜂針短劍', type: 'weapon', atk: 9, def: 0 } },
-  { id: 'plains_wolf', name: '草原野狼', map: 'plains', level: 10, hp: 180, atk: 24, def: 6, exp: 80, zeny: 50, aggressive: false, color: '#8d99ae', size: 26, shape: 'beast', dropChance: 0.1, cardChance: 0.015, drop: { name: '狼牙項鍊', type: 'armor', atk: 2, def: 5 } },
+  { id: 'plains_wolf', name: '草原野狼', map: 'plains', level: 10, hp: 180, atk: 24, def: 6, exp: 80, zeny: 50, aggressive: false, color: '#8d99ae', size: 26, shape: 'beast', dropChance: 0.1, cardChance: 0.015, drop: { name: '狼牙項鍊', type: 'necklace', atk: 2, def: 2, hp: 30 } },
 
   // ---- 迷霧森林 forest（Lv10-22）----
-  { id: 'forest_sprite', name: '森之精靈', map: 'forest', level: 11, hp: 220, atk: 28, def: 8, exp: 110, zeny: 70, aggressive: false, color: '#95d5b2', size: 22, shape: 'humanoid', dropChance: 0.1, cardChance: 0.015, drop: { name: '精靈短杖', type: 'weapon', atk: 6, def: 0 } },
+  { id: 'forest_sprite', name: '森之精靈', map: 'forest', level: 11, hp: 220, atk: 28, def: 8, exp: 110, zeny: 70, aggressive: false, color: '#95d5b2', size: 22, shape: 'humanoid', dropChance: 0.1, cardChance: 0.015, drop: { name: '精靈戒指', type: 'ring', atk: 4, matk: 8, def: 0, hp: 30 } },
   { id: 'venom_spider', name: '毒牙蜘蛛', map: 'forest', level: 14, hp: 300, atk: 36, def: 10, exp: 150, zeny: 95, aggressive: true, color: '#5a189a', size: 26, shape: 'spider', dropChance: 0.1, cardChance: 0.015, drop: { name: '蜘蛛絲甲', type: 'armor', atk: 0, def: 8 } },
-  { id: 'treant', name: '古樹守衛', map: 'forest', level: 17, hp: 460, atk: 44, def: 16, exp: 220, zeny: 140, aggressive: false, color: '#606c38', size: 38, shape: 'tree', dropChance: 0.1, cardChance: 0.02, drop: { name: '古木盾', type: 'armor', atk: 0, def: 11 } },
-  { id: 'shadow_panther', name: '暗影黑豹', map: 'forest', level: 20, hp: 520, atk: 58, def: 14, exp: 300, zeny: 190, aggressive: true, color: '#343a40', size: 28, shape: 'beast', dropChance: 0.1, cardChance: 0.02, drop: { name: '黑豹利爪', type: 'weapon', atk: 18, def: 0 } },
-  { id: 'mist_witch', name: '迷霧女巫', map: 'forest', level: 22, hp: 650, atk: 70, def: 18, exp: 400, zeny: 260, aggressive: true, color: '#7b2cbf', size: 26, shape: 'humanoid', dropChance: 0.1, cardChance: 0.02, drop: { name: '女巫長袍', type: 'armor', atk: 0, def: 13 } },
+  { id: 'treant', name: '古樹守衛', map: 'forest', level: 17, hp: 460, atk: 44, def: 16, exp: 220, zeny: 140, aggressive: false, color: '#606c38', size: 38, shape: 'tree', dropChance: 0.1, cardChance: 0.02, drop: { name: '古木盾', type: 'shield', atk: 0, def: 11, hp: 60 } },
+  { id: 'shadow_panther', name: '暗影黑豹', map: 'forest', level: 20, hp: 520, atk: 58, def: 14, exp: 300, zeny: 190, aggressive: true, color: '#343a40', size: 28, shape: 'beast', dropChance: 0.1, cardChance: 0.02, drop: { name: '黑豹利爪', type: 'gloves', atk: 16, def: 4 } },
+  { id: 'mist_witch', name: '迷霧女巫', map: 'forest', level: 22, hp: 650, atk: 70, def: 18, exp: 400, zeny: 260, aggressive: true, color: '#7b2cbf', size: 26, shape: 'humanoid', dropChance: 0.1, cardChance: 0.02, drop: { name: '女巫長袍', type: 'armor', atk: 0, matk: 6, def: 13 } },
 
   // ---- 古代遺跡 ruins（Lv22-38）----
   { id: 'skeleton', name: '骷髏戰士', map: 'ruins', level: 23, hp: 750, atk: 76, def: 22, exp: 480, zeny: 300, aggressive: true, color: '#e9ecef', size: 26, shape: 'humanoid', dropChance: 0.1, cardChance: 0.02, drop: { name: '骨劍', type: 'weapon', atk: 24, def: 0 } },
-  { id: 'gargoyle', name: '石像鬼', map: 'ruins', level: 27, hp: 980, atk: 90, def: 30, exp: 650, zeny: 400, aggressive: true, color: '#6c757d', size: 32, shape: 'golem', dropChance: 0.1, cardChance: 0.02, drop: { name: '石像鬼之翼甲', type: 'armor', atk: 0, def: 18 } },
+  { id: 'gargoyle', name: '石像鬼', map: 'ruins', level: 27, hp: 980, atk: 90, def: 30, exp: 650, zeny: 400, aggressive: true, color: '#6c757d', size: 32, shape: 'golem', dropChance: 0.1, cardChance: 0.02, drop: { name: '石像鬼之翼', type: 'cape', atk: 0, def: 18, hp: 120 } },
   { id: 'cursed_knight', name: '詛咒騎士', map: 'ruins', level: 31, hp: 1300, atk: 112, def: 38, exp: 900, zeny: 560, aggressive: true, color: '#495057', size: 30, shape: 'humanoid', dropChance: 0.1, cardChance: 0.02, drop: { name: '詛咒之劍', type: 'weapon', atk: 34, def: 0 } },
-  { id: 'ruin_mage', name: '遺跡術士', map: 'ruins', level: 35, hp: 1500, atk: 138, def: 34, exp: 1200, zeny: 720, aggressive: true, color: '#9d4edd', size: 26, shape: 'humanoid', dropChance: 0.1, cardChance: 0.025, drop: { name: '術士法袍', type: 'armor', atk: 0, def: 22 } },
+  { id: 'ruin_mage', name: '遺跡術士', map: 'ruins', level: 35, hp: 1500, atk: 138, def: 34, exp: 1200, zeny: 720, aggressive: true, color: '#9d4edd', size: 26, shape: 'humanoid', dropChance: 0.1, cardChance: 0.025, drop: { name: '術士法袍', type: 'armor', atk: 0, matk: 12, def: 22 } },
   { id: 'ruin_guardian', name: '遺跡守護者', map: 'ruins', level: 38, hp: 6500, atk: 175, def: 55, exp: 6000, zeny: 5000, aggressive: true, color: '#bc6c25', size: 56, shape: 'golem', boss: true, dropChance: 0.5, cardChance: 0.08, drop: { name: '守護者巨劍', type: 'weapon', atk: 55, def: 5 } },
 
   // ---- 熔火峽谷 canyon（Lv38-52）----
   { id: 'flame_lizard', name: '火焰蜥蜴', map: 'canyon', level: 39, hp: 1750, atk: 150, def: 42, exp: 1400, zeny: 850, aggressive: true, color: '#e85d04', size: 28, shape: 'beast', dropChance: 0.1, cardChance: 0.025, drop: { name: '火焰鱗甲', type: 'armor', atk: 0, def: 26 } },
   { id: 'magma_golem', name: '熔岩魔像', map: 'canyon', level: 43, hp: 2300, atk: 175, def: 55, exp: 1900, zeny: 1150, aggressive: true, color: '#9d0208', size: 40, shape: 'golem', dropChance: 0.1, cardChance: 0.025, drop: { name: '熔岩重鎚', type: 'weapon', atk: 46, def: 0 } },
   { id: 'ash_harpy', name: '灰燼鷹身女妖', map: 'canyon', level: 46, hp: 2600, atk: 205, def: 50, exp: 2400, zeny: 1450, aggressive: true, color: '#6a040f', size: 28, shape: 'bird', dropChance: 0.1, cardChance: 0.03, drop: { name: '灰燼之弓', type: 'weapon', atk: 52, def: 0 } },
-  { id: 'magma_scorpion', name: '熔火毒蠍', map: 'canyon', level: 50, hp: 3200, atk: 235, def: 62, exp: 3100, zeny: 1900, aggressive: true, color: '#dc2f02', size: 32, shape: 'insect', dropChance: 0.1, cardChance: 0.03, drop: { name: '毒蠍甲殼', type: 'armor', atk: 0, def: 34 } },
+  { id: 'magma_scorpion', name: '熔火毒蠍', map: 'canyon', level: 50, hp: 3200, atk: 235, def: 62, exp: 3100, zeny: 1900, aggressive: true, color: '#dc2f02', size: 32, shape: 'insect', dropChance: 0.1, cardChance: 0.03, drop: { name: '毒蠍手套', type: 'gloves', atk: 16, def: 10, hp: 60 } },
   { id: 'lava_drake', name: '熔火巨蜥', map: 'canyon', level: 52, hp: 9000, atk: 285, def: 80, exp: 9000, zeny: 8000, aggressive: true, color: '#f48c06', size: 52, shape: 'dragon', elite: true, dropChance: 0.5, cardChance: 0.08, drop: { name: '熔火龍鱗劍', type: 'weapon', atk: 70, def: 8 } },
 
   // ---- 霜雪高原 snow（Lv50-65）----
   { id: 'snow_wolf', name: '霜原雪狼', map: 'snow', level: 51, hp: 3400, atk: 250, def: 66, exp: 3400, zeny: 2100, aggressive: true, color: '#caf0f8', size: 30, shape: 'beast', dropChance: 0.1, cardChance: 0.03, drop: { name: '雪狼皮甲', type: 'armor', atk: 0, def: 38 } },
-  { id: 'ice_sprite', name: '冰晶精靈', map: 'snow', level: 55, hp: 3900, atk: 285, def: 72, exp: 4200, zeny: 2600, aggressive: true, color: '#48cae4', size: 24, shape: 'humanoid', dropChance: 0.1, cardChance: 0.03, drop: { name: '冰晶法杖', type: 'weapon', atk: 20, def: 0 } },
+  { id: 'ice_sprite', name: '冰晶精靈', map: 'snow', level: 55, hp: 3900, atk: 285, def: 72, exp: 4200, zeny: 2600, aggressive: true, color: '#48cae4', size: 24, shape: 'humanoid', dropChance: 0.1, cardChance: 0.03, drop: { name: '冰晶法杖', type: 'weapon', atk: 8, matk: 55, def: 0 } },
   { id: 'frost_giant', name: '霜凍巨人', map: 'snow', level: 59, hp: 5400, atk: 330, def: 92, exp: 5600, zeny: 3500, aggressive: true, color: '#90e0ef', size: 48, shape: 'golem', dropChance: 0.1, cardChance: 0.03, drop: { name: '巨人冰鎚', type: 'weapon', atk: 82, def: 0 } },
-  { id: 'blizzard_witch', name: '暴雪女巫', map: 'snow', level: 62, hp: 6200, atk: 385, def: 88, exp: 7000, zeny: 4500, aggressive: true, color: '#4361ee', size: 28, shape: 'humanoid', dropChance: 0.1, cardChance: 0.03, drop: { name: '暴雪長袍', type: 'armor', atk: 0, def: 48 } },
-  { id: 'snow_queen', name: '霜雪女王', map: 'snow', level: 65, hp: 22000, atk: 460, def: 120, exp: 25000, zeny: 20000, aggressive: true, color: '#e0fbfc', size: 54, shape: 'humanoid', boss: true, dropChance: 0.6, cardChance: 0.1, drop: { name: '霜雪女王之杖', type: 'weapon', atk: 60, def: 10 } },
+  { id: 'blizzard_witch', name: '暴雪女巫', map: 'snow', level: 62, hp: 6200, atk: 385, def: 88, exp: 7000, zeny: 4500, aggressive: true, color: '#4361ee', size: 28, shape: 'humanoid', dropChance: 0.1, cardChance: 0.03, drop: { name: '暴雪長袍', type: 'armor', atk: 0, matk: 18, def: 48, hp: 150 } },
+  { id: 'snow_queen', name: '霜雪女王', map: 'snow', level: 65, hp: 22000, atk: 460, def: 120, exp: 25000, zeny: 20000, aggressive: true, color: '#e0fbfc', size: 54, shape: 'humanoid', boss: true, dropChance: 0.6, cardChance: 0.1, drop: { name: '霜雪女王之杖', type: 'weapon', atk: 20, matk: 85, def: 10, hp: 100 } },
 ];
 
 const jobs = [
@@ -125,6 +125,42 @@ const shop = [
   { id: 'chain_mail', name: '鎖子甲', type: 'armor', price: 1800, def: 16 },
   { id: 'knight_armor', name: '騎士鎧甲', type: 'armor', price: 6000, def: 28 },
   { id: 'dragon_scale_armor', name: '龍鱗鎧甲', type: 'armor', price: 18000, def: 45 },
+
+  // 頭盔
+  { id: 'cloth_cap', name: '布帽', type: 'helmet', price: 100, def: 2, hp: 10 },
+  { id: 'iron_helm', name: '鐵盔', type: 'helmet', price: 600, def: 6, hp: 30 },
+  { id: 'knight_helm', name: '騎士頭盔', type: 'helmet', price: 2500, def: 12, hp: 80 },
+  { id: 'dragon_helm', name: '龍鱗頭盔', type: 'helmet', price: 9000, def: 20, hp: 180 },
+  // 盾牌
+  { id: 'wooden_shield', name: '木盾', type: 'shield', price: 150, def: 4 },
+  { id: 'iron_shield', name: '鐵盾', type: 'shield', price: 700, def: 9, hp: 20 },
+  { id: 'knight_shield', name: '騎士盾', type: 'shield', price: 3000, def: 17, hp: 60 },
+  { id: 'dragon_shield', name: '龍鱗盾', type: 'shield', price: 11000, def: 28, hp: 150 },
+  // 鞋子
+  { id: 'cloth_shoes', name: '布鞋', type: 'shoes', price: 80, def: 1, hp: 10 },
+  { id: 'leather_boots', name: '皮靴', type: 'shoes', price: 450, def: 4, hp: 25 },
+  { id: 'knight_boots', name: '騎士長靴', type: 'shoes', price: 2200, def: 9, hp: 70 },
+  { id: 'wind_boots', name: '疾風之靴', type: 'shoes', price: 8000, atk: 5, def: 15, hp: 120 },
+  // 披風
+  { id: 'linen_cape', name: '麻布披風', type: 'cape', price: 120, def: 2, hp: 15 },
+  { id: 'traveler_cape', name: '旅行者披風', type: 'cape', price: 600, def: 5, hp: 40 },
+  { id: 'knight_cape', name: '騎士披風', type: 'cape', price: 2800, def: 10, hp: 100 },
+  { id: 'star_cape', name: '星辰披風', type: 'cape', price: 10000, matk: 10, def: 16, hp: 200, sp: 50 },
+  // 手套
+  { id: 'cloth_gloves', name: '布手套', type: 'gloves', price: 100, atk: 2, def: 1 },
+  { id: 'leather_gloves', name: '皮手套', type: 'gloves', price: 500, atk: 5, def: 3 },
+  { id: 'knight_gloves', name: '騎士手套', type: 'gloves', price: 2400, atk: 11, def: 7 },
+  { id: 'dragon_gloves', name: '龍鱗手套', type: 'gloves', price: 9500, atk: 20, def: 12, hp: 80 },
+  // 戒指
+  { id: 'copper_ring', name: '銅戒指', type: 'ring', price: 200, atk: 3 },
+  { id: 'silver_ring', name: '銀戒指', type: 'ring', price: 900, atk: 7, matk: 7 },
+  { id: 'mithril_ring', name: '秘銀戒指', type: 'ring', price: 4000, atk: 14, matk: 14, hp: 50 },
+  { id: 'starcore_ring', name: '星核戒指', type: 'ring', price: 14000, atk: 24, matk: 24, hp: 120, sp: 40 },
+  // 項鍊
+  { id: 'wood_bead_necklace', name: '木珠項鍊', type: 'necklace', price: 200, hp: 30, sp: 10 },
+  { id: 'silver_necklace', name: '銀項鍊', type: 'necklace', price: 1000, matk: 8, hp: 60, sp: 25 },
+  { id: 'mithril_necklace', name: '秘銀項鍊', type: 'necklace', price: 4500, atk: 10, matk: 16, hp: 120, sp: 50 },
+  { id: 'starcore_necklace', name: '星核項鍊', type: 'necklace', price: 16000, atk: 18, matk: 28, hp: 220, sp: 90 },
 ];
 
 const world = { width: 1600, height: 1200 };

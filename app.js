@@ -16,6 +16,20 @@ const JOB_ICONS = { novice: '🌱', swordsman: '⚔️', swordman: '⚔️', mag
 function jobColor(job) { return JOB_COLORS[job] || '#5a7ab0'; }
 function jobIcon(job) { return JOB_ICONS[job] || '⭐'; }
 
+/* ---------------- 裝備欄位（9 欄） ---------------- */
+const EQUIP_SLOTS = [
+  ['weapon', '⚔️ 武器'], ['helmet', '🪖 頭盔'], ['armor', '🛡️ 盔甲'],
+  ['shield', '🛡️ 盾牌'], ['shoes', '👢 鞋子'], ['cape', '🧥 披風'],
+  ['gloves', '🧤 手套'], ['ring', '💍 戒指'], ['necklace', '📿 項鍊']
+];
+const EQUIP_TYPES = EQUIP_SLOTS.map(([slot]) => slot);
+const SLOT_LABELS = Object.fromEntries(EQUIP_SLOTS);
+const SLOT_NAMES = { weapon: '武器', helmet: '頭盔', armor: '盔甲', shield: '盾牌', shoes: '鞋子', cape: '披風', gloves: '手套', ring: '戒指', necklace: '項鍊' };
+const emptyEquipped = () => Object.fromEntries(EQUIP_TYPES.map((slot) => [slot, null]));
+function isEquippedItem(it) {
+  return !!(char && it && EQUIP_TYPES.some((slot) => char.equipped[slot] === it.uid));
+}
+
 /* ---------------- 後端資料未到時的容錯預設 ---------------- */
 const FALLBACK = {
   world: { width: 1600, height: 1200 },
@@ -130,7 +144,7 @@ function newCharacter(name, hairStyle, hairColor) {
     job: 'novice', secondJob: false,
     stats: { str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 }, points: 0,
     hp: 9999, sp: 9999, zeny: 500, map: 'town', x: 800, y: 650,
-    inventory: [], equipped: { weapon: null, armor: null },
+    inventory: [], equipped: emptyEquipped(),
     potions: { red: 10, orange: 0, blue: 5 },
     settings: { autoHpPct: 80, autoSpPct: 30, autoBlue: true, targetMonsters: [], autoSkills: {} },
     quest: null, chainStep: 0, chainCount: 0,
@@ -149,7 +163,7 @@ function normalizeSave(s) {
     c.stats = Object.assign({ str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 }, c.stats || {});
     c.potions = Object.assign({ red: 0, orange: 0, blue: 0 }, c.potions || {});
     c.settings = Object.assign({ autoHpPct: 80, autoSpPct: 30, autoBlue: true, targetMonsters: [], autoSkills: {} }, c.settings || {});
-    c.equipped = Object.assign({ weapon: null, armor: null }, c.equipped || {});
+    c.equipped = Object.assign(emptyEquipped(), c.equipped || {}); // 舊存檔補齊新欄位，舊武器/盔甲保留
     c.warehouse = Object.assign({ items: [], zeny: 0 }, c.warehouse || {});
     if (!Array.isArray(c.inventory)) c.inventory = [];
     if (!Array.isArray(c.warehouse.items)) c.warehouse.items = [];
@@ -275,29 +289,30 @@ function equippedItem(slot) {
   if (!char || !char.equipped[slot]) return null;
   return char.inventory.find((i) => i.uid === char.equipped[slot]) || null;
 }
-function itemAtk(it) {
+function itemStat(it, key) {
   if (!it) return 0;
-  let v = (it.atk || 0) * (1 + (it.refine || 0) * 0.12);
-  if (it.card && it.card.atk) v += it.card.atk;
+  let v = (it[key] || 0) * (1 + (it.refine || 0) * 0.12); // 精煉每級 +12%
+  if (it.card && it.card[key]) v += it.card[key]; // 鑲嵌卡片加成
   return Math.round(v);
 }
-function itemDef(it) {
-  if (!it) return 0;
-  let v = (it.def || 0) * (1 + (it.refine || 0) * 0.12);
-  if (it.card && it.card.def) v += it.card.def;
-  return Math.round(v);
+function itemAtk(it) { return itemStat(it, 'atk'); }
+function itemDef(it) { return itemStat(it, 'def'); }
+// 全部已裝備物品的屬性總和（atk/matk/def/hp/sp）
+function equippedStatSum(key) {
+  return EQUIP_TYPES.reduce((sum, slot) => sum + itemStat(equippedItem(slot), key), 0);
 }
 function calcDerived() {
   if (!char) return null;
   const st = char.stats, bonus = jobDef(char.job).statBonus || {};
   const g = (k) => (st[k] || 0) + (bonus[k] || 0) * (char.secondJob ? 2 : 1);
-  const weapon = equippedItem('weapon'), armor = equippedItem('armor');
+  const weapon = equippedItem('weapon');
   const buffMul = Date.now() < buffUntil ? 1.2 : 1;
-  const maxHp = Math.round(120 + char.level * 22 + g('vit') * 14 + ((char.job === 'swordsman' || char.job === 'swordman') ? char.level * 8 : 0));
-  const maxSp = Math.round(50 + char.level * 7 + g('int') * 9);
-  const atk = Math.round((12 + g('str') * 2.2 + g('dex') * 0.6 + char.level * 1.5 + itemAtk(weapon)) * buffMul);
-  const matk = Math.round((12 + g('int') * 2.8 + char.level * 1.5 + itemAtk(weapon) * 0.6) * buffMul);
-  const def = Math.round((g('vit') * 0.7 + itemDef(armor) + itemDef(weapon) * 0.2) * buffMul);
+  const maxHp = Math.round(120 + char.level * 22 + g('vit') * 14 + ((char.job === 'swordsman' || char.job === 'swordman') ? char.level * 8 : 0) + equippedStatSum('hp'));
+  const maxSp = Math.round(50 + char.level * 7 + g('int') * 9 + equippedStatSum('sp'));
+  const atk = Math.round((12 + g('str') * 2.2 + g('dex') * 0.6 + char.level * 1.5 + equippedStatSum('atk')) * buffMul);
+  // matk：裝備 matk 全額 + 武器 atk 的 0.6（保留舊法杖只有 atk 時的魔攻）
+  const matk = Math.round((12 + g('int') * 2.8 + char.level * 1.5 + equippedStatSum('matk') + itemAtk(weapon) * 0.6) * buffMul);
+  const def = Math.round((g('vit') * 0.7 + equippedStatSum('def')) * buffMul);
   const range = (char.job === 'archer' || char.job === 'mage') ? 260 : 78;
   const atkInterval = clamp(950 - g('agi') * 12, 380, 950);
   const crit = clamp(3 + g('luk') * 0.5, 3, 60);
@@ -1742,7 +1757,7 @@ function normalizeItem(item) {
   if (!item) return null;
   if (typeof item === 'string') {
     const shop = DATA.shop.find((s) => s.name === item || s.id === item);
-    if (shop && shop.type !== 'potion') return { uid: uid(), name: shop.name, type: shop.type, atk: shop.atk || 0, def: shop.def || 0, refine: 0, card: null };
+    if (shop && shop.type !== 'potion') return { uid: uid(), name: shop.name, type: shop.type, atk: shop.atk || 0, matk: shop.matk || 0, def: shop.def || 0, hp: shop.hp || 0, sp: shop.sp || 0, refine: 0, card: null };
     if (/卡/.test(item)) return { uid: uid(), name: item, type: 'card', atk: randi(3, 10), def: randi(0, 5), refine: 0, card: null };
     if (/藥水|葡萄汁/.test(item)) return { potion: potionKind(item) };
     return { uid: uid(), name: item, type: 'misc', atk: 0, def: 0, refine: 0, card: null };
@@ -1751,11 +1766,18 @@ function normalizeItem(item) {
     if (item.type === 'potion' || /藥水/.test(item.name || '')) {
       return { potion: potionKind((item.name || '') + (item.id || ''), item.healPct, item.spPct) };
     }
-    return {
+    const it = {
       uid: item.uid || uid(), name: item.name || '未知物品',
       type: item.type || (/卡/.test(item.name || '') ? 'card' : 'misc'),
-      atk: item.atk || 0, def: item.def || 0, refine: item.refine || 0, card: item.card || null
+      atk: item.atk || 0, matk: item.matk || 0, def: item.def || 0,
+      hp: item.hp || 0, sp: item.sp || 0, refine: item.refine || 0, card: item.card || null
     };
+    // 伺服器卡片掉落以 stat/amount 表示，轉成對應屬性欄位
+    if (item.stat && item.amount) {
+      const key = item.stat === 'maxHp' ? 'hp' : item.stat;
+      if (['atk', 'matk', 'def', 'hp', 'sp'].includes(key)) it[key] = (it[key] || 0) + item.amount;
+    }
+    return it;
   }
   return null;
 }
@@ -3118,11 +3140,18 @@ function renderPanel() {
   body.innerHTML = (renderers[panelTab] || panelCharacter)();
   bindPanelEvents(body);
 }
-function itemLabel(it) {
+function statParts(o) {
   const parts = [];
-  if (it.atk) parts.push('ATK +' + it.atk);
-  if (it.def) parts.push('DEF +' + it.def);
-  if (it.card) parts.push('🃏 ' + it.card.name + (it.card.atk ? ' ATK+' + it.card.atk : '') + (it.card.def ? ' DEF+' + it.card.def : ''));
+  if (o.atk) parts.push('ATK +' + o.atk);
+  if (o.matk) parts.push('MATK +' + o.matk);
+  if (o.def) parts.push('DEF +' + o.def);
+  if (o.hp) parts.push('HP +' + o.hp);
+  if (o.sp) parts.push('SP +' + o.sp);
+  return parts;
+}
+function itemLabel(it) {
+  const parts = statParts(it);
+  if (it.card) parts.push('🃏 ' + it.card.name + (statParts(it.card).length ? ' ' + statParts(it.card).join(' ') : ''));
   return parts.join('　') || '—';
 }
 function itemName(it) {
@@ -3186,8 +3215,8 @@ function panelCharacter() {
 }
 
 function panelBag() {
-  let html = '<h3 class="section-title">裝備中</h3>';
-  [['weapon', '⚔️ 武器'], ['armor', '🛡️ 防具']].forEach(([slot, label]) => {
+  let html = '<h3 class="section-title">裝備中（9 欄）</h3>';
+  EQUIP_SLOTS.forEach(([slot, label]) => {
     const it = equippedItem(slot);
     html += '<div class="list-row"><div class="grow"><b>' + label + '：</b>' +
       (it ? esc(itemName(it)) + '<div class="sub">' + esc(itemLabel(it)) + '</div>' : '<span class="muted">未裝備</span>') + '</div>' +
@@ -3200,19 +3229,19 @@ function panelBag() {
   html += '<h3 class="section-title">背包（' + char.inventory.length + ' 件）</h3>';
   if (!char.inventory.length) html += '<p class="muted">背包是空的。去商店買裝備，或打怪掉寶！</p>';
   // 同名同精煉同卡片的物品數量（供一鍵全賣）
-  const sameKey = (it) => it.name + '|' + (it.refine || 0) + '|' + (it.card ? it.card.name : '');
+  const sameKey = (it) => [it.name, it.refine || 0, it.card ? it.card.name : '', it.atk || 0, it.matk || 0, it.def || 0, it.hp || 0, it.sp || 0].join('|');
   const sameCounts = {};
   char.inventory.forEach((it) => {
-    if (char.equipped.weapon === it.uid || char.equipped.armor === it.uid) return;
+    if (isEquippedItem(it)) return;
     sameCounts[sameKey(it)] = (sameCounts[sameKey(it)] || 0) + 1;
   });
   char.inventory.forEach((it) => {
-    const equipped = char.equipped.weapon === it.uid || char.equipped.armor === it.uid;
+    const equipped = isEquippedItem(it);
     html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
-      '<span class="tag">' + ({ weapon: '武器', armor: '防具', card: '卡片', misc: '雜物' }[it.type] || it.type) + '</span>' +
+      '<span class="tag">' + (SLOT_NAMES[it.type] || { card: '卡片', misc: '雜物' }[it.type] || it.type) + '</span>' +
       (equipped ? '<span class="tag gold">裝備中</span>' : '') +
       '<div class="sub">' + esc(itemLabel(it)) + '　售價 ' + fmt(sellPrice(it)) + ' Zeny</div></div>';
-    if ((it.type === 'weapon' || it.type === 'armor') && !equipped)
+    if (EQUIP_TYPES.includes(it.type) && !equipped)
       html += '<button class="btn primary" data-action="equip" data-uid="' + it.uid + '">裝備</button>';
     if (!equipped) html += '<button class="btn" data-action="sell" data-uid="' + it.uid + '">賣出</button>';
     if (!equipped && sameCounts[sameKey(it)] > 1)
@@ -3223,7 +3252,7 @@ function panelBag() {
 }
 function sellPrice(it) {
   const shop = DATA.shop.find((s) => s.name === it.name);
-  const base = shop ? shop.price * 0.4 : (it.type === 'card' ? 800 : 60);
+  const base = shop ? shop.price * 0.4 : (it.type === 'card' ? 800 : 60 + ((it.atk || 0) + (it.matk || 0) + (it.def || 0)) * 8 + (it.hp || 0) * 0.5 + (it.sp || 0));
   return Math.round(base * (1 + (it.refine || 0) * 0.35));
 }
 
@@ -3232,9 +3261,9 @@ function panelShop() {
   DATA.shop.forEach((s) => {
     const desc = s.type === 'potion'
       ? (s.healPct ? '回復 ' + s.healPct + '% HP' : '回復 ' + (s.spPct || 50) + '% SP')
-      : (s.atk ? 'ATK +' + s.atk : '') + (s.def ? 'DEF +' + s.def : '');
+      : statParts(s).join('　');
     html += '<div class="list-row"><div class="grow"><b>' +
-      (s.type === 'potion' ? '🧪' : s.type === 'weapon' ? '⚔️' : '🛡️') + ' ' + esc(s.name) + '</b>' +
+      (s.type === 'potion' ? '🧪' : (SLOT_LABELS[s.type] || '🎒').split(' ')[0]) + ' ' + esc(s.name) + '</b>' +
       '<div class="sub">' + esc(desc) + '</div></div>' +
       '<div>💰 ' + fmt(s.price) + '</div>' +
       '<button class="btn primary" data-action="buy" data-id="' + esc(s.id) + '"' + (char.zeny < s.price ? ' disabled' : '') + '>購買</button></div>';
@@ -3246,8 +3275,8 @@ function refineCost(it) { return Math.round(150 * Math.pow((it.refine || 0) + 1,
 function refineRate(it) { return clamp(92 - (it.refine || 0) * 8, 18, 92); }
 function panelRefine() {
   let html = '<p>💰 ' + fmt(char.zeny) + '　<span class="muted">精煉 +1～+10，每級提升裝備攻防 12%。失敗精煉等級 -1（裝備不會消失）。商人/鐵匠成功率 +10%。</span></p>';
-  const gear = char.inventory.filter((i) => i.type === 'weapon' || i.type === 'armor');
-  if (!gear.length) html += '<p class="muted">沒有可精煉的裝備，先去商店買武器或防具。</p>';
+  const gear = char.inventory.filter((i) => EQUIP_TYPES.includes(i.type));
+  if (!gear.length) html += '<p class="muted">沒有可精煉的裝備，先去商店買裝備。</p>';
   gear.forEach((it) => {
     const maxed = (it.refine || 0) >= 10;
     html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
@@ -3262,21 +3291,23 @@ function panelRefine() {
 function panelCard() {
   let html = '<p class="muted">打怪有機會掉落卡片，鑲嵌到裝備中可獲得額外攻防加成。每件裝備可鑲嵌 1 張，換卡時舊卡會回到背包。</p>';
   html += '<h3 class="section-title">裝備鑲嵌狀態</h3>';
-  [['weapon', '⚔️ 武器'], ['armor', '🛡️ 防具']].forEach(([slot, label]) => {
+  EQUIP_SLOTS.forEach(([slot, label]) => {
     const it = equippedItem(slot);
     html += '<div class="list-row"><div class="grow"><b>' + label + '：</b>' +
-      (it ? esc(itemName(it)) + '<div class="sub">' + (it.card ? '🃏 ' + esc(it.card.name) + '（' + esc(itemLabel({ atk: it.card.atk, def: it.card.def })) + '）' : '尚未鑲嵌卡片') + '</div>'
+      (it ? esc(itemName(it)) + '<div class="sub">' + (it.card ? '🃏 ' + esc(it.card.name) + '（' + esc(itemLabel(it.card)) + '）' : '尚未鑲嵌卡片') + '</div>'
           : '<span class="muted">未裝備（先到背包裝備）</span>') + '</div>' +
       (it && it.card ? '<button class="btn" data-action="removecard" data-slot="' + slot + '">取下卡片</button>' : '') + '</div>';
   });
   html += '<h3 class="section-title">持有的卡片</h3>';
   const cards = char.inventory.filter((i) => i.type === 'card');
   if (!cards.length) html += '<p class="muted">還沒有卡片，多打怪碰碰運氣！</p>';
+  const equippedSlots = EQUIP_SLOTS.filter(([slot]) => equippedItem(slot));
   cards.forEach((c) => {
     html += '<div class="list-row"><div class="grow"><b>🃏 ' + esc(c.name) + '</b>' +
       '<div class="sub">' + esc(itemLabel(c)) + '</div></div>' +
-      '<button class="btn primary" data-action="embed" data-uid="' + c.uid + '" data-slot="weapon">鑲嵌武器</button>' +
-      '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-slot="armor">鑲嵌防具</button></div>';
+      (equippedSlots.length
+        ? equippedSlots.map(([slot]) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-slot="' + slot + '">鑲嵌' + SLOT_NAMES[slot] + '</button>').join('')
+        : '<span class="muted">先裝備任一裝備再鑲嵌</span>') + '</div>';
   });
   return html;
 }
@@ -3348,7 +3379,7 @@ function panelWarehouse() {
       '<button class="btn primary" data-action="wh-out" data-i="' + idx + '">取出</button></div>';
   });
   html += '<h3 class="section-title">背包物品（點存入放進倉庫）</h3>';
-  const movable = char.inventory.filter((i) => char.equipped.weapon !== i.uid && char.equipped.armor !== i.uid);
+  const movable = char.inventory.filter((i) => !isEquippedItem(i));
   if (!movable.length) html += '<p class="muted">背包沒有可存入的物品（裝備中的不算）。</p>';
   movable.forEach((it) => {
     html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
@@ -3582,15 +3613,16 @@ function handleAction(d) {
     case 'haircolor': char.hairColor = d.c; sendJoin(true); break;
     case 'equip': {
       const it = findItem(d.uid);
-      if (it && (it.type === 'weapon' || it.type === 'armor')) {
+      if (it && EQUIP_TYPES.includes(it.type)) {
         char.equipped[it.type] = it.uid; calcDerived(); sendJoin(true);
         toast('裝備了' + itemName(it));
       }
       break;
     }
-    case 'unequip': char.equipped[d.slot] = null; calcDerived(); sendJoin(true); break;
+    case 'unequip': if (EQUIP_TYPES.includes(d.slot)) char.equipped[d.slot] = null; calcDerived(); sendJoin(true); break;
     case 'sell': {
       const it = findItem(d.uid);
+      if (it && isEquippedItem(it)) { toast('裝備中的物品不能賣出，先卸下'); break; }
       if (it && confirm('賣出「' + itemName(it) + '」換取 ' + fmt(sellPrice(it)) + ' Zeny？')) {
         char.zeny += sellPrice(it);
         sfxCoin();
@@ -3601,9 +3633,8 @@ function handleAction(d) {
     case 'sellall': {
       const it = findItem(d.uid);
       if (!it) break;
-      const key = (x) => x.name + '|' + (x.refine || 0) + '|' + (x.card ? x.card.name : '');
-      const group = char.inventory.filter((x) => key(x) === key(it) &&
-        char.equipped.weapon !== x.uid && char.equipped.armor !== x.uid);
+      const key = (x) => [x.name, x.refine || 0, x.card ? x.card.name : '', x.atk || 0, x.matk || 0, x.def || 0, x.hp || 0, x.sp || 0].join('|');
+      const group = char.inventory.filter((x) => key(x) === key(it) && !isEquippedItem(x));
       const total = group.reduce((sum, x) => sum + sellPrice(x), 0);
       if (group.length > 1 && confirm('賣出全部 ' + group.length + ' 件「' + itemName(it) + '」，共換取 ' + fmt(total) + ' Zeny？')) {
         char.zeny += total;
@@ -3625,7 +3656,7 @@ function handleAction(d) {
         char.potions[kind]++;
         toast('買了' + s.name + '（持有 ×' + char.potions[kind] + '）');
       } else {
-        char.inventory.push({ uid: uid(), name: s.name, type: s.type, atk: s.atk || 0, def: s.def || 0, refine: 0, card: null });
+        char.inventory.push({ uid: uid(), name: s.name, type: s.type, atk: s.atk || 0, matk: s.matk || 0, def: s.def || 0, hp: s.hp || 0, sp: s.sp || 0, refine: 0, card: null });
         toast('買了' + s.name + '，到背包裝備吧');
       }
       buildHotbar();
@@ -3654,9 +3685,9 @@ function handleAction(d) {
       const card = findItem(d.uid);
       const gear = equippedItem(d.slot);
       if (!card || card.type !== 'card') break;
-      if (!gear) { toast('先裝備' + (d.slot === 'weapon' ? '武器' : '防具') + '再鑲嵌'); break; }
-      if (gear.card) char.inventory.push({ uid: uid(), name: gear.card.name, type: 'card', atk: gear.card.atk || 0, def: gear.card.def || 0, refine: 0, card: null });
-      gear.card = { name: card.name, atk: card.atk || 0, def: card.def || 0 };
+      if (!gear) { toast('先裝備' + (SLOT_NAMES[d.slot] || '裝備') + '再鑲嵌'); break; }
+      if (gear.card) char.inventory.push({ uid: uid(), name: gear.card.name, type: 'card', atk: gear.card.atk || 0, matk: gear.card.matk || 0, def: gear.card.def || 0, hp: gear.card.hp || 0, sp: gear.card.sp || 0, refine: 0, card: null });
+      gear.card = { name: card.name, atk: card.atk || 0, matk: card.matk || 0, def: card.def || 0, hp: card.hp || 0, sp: card.sp || 0 };
       char.inventory = char.inventory.filter((i) => i.uid !== d.uid);
       calcDerived(); sendJoin(true);
       toast('🃏 已將' + card.name + '鑲嵌到' + gear.name);
@@ -3665,7 +3696,7 @@ function handleAction(d) {
     case 'removecard': {
       const gear = equippedItem(d.slot);
       if (gear && gear.card) {
-        char.inventory.push({ uid: uid(), name: gear.card.name, type: 'card', atk: gear.card.atk || 0, def: gear.card.def || 0, refine: 0, card: null });
+        char.inventory.push({ uid: uid(), name: gear.card.name, type: 'card', atk: gear.card.atk || 0, matk: gear.card.matk || 0, def: gear.card.def || 0, hp: gear.card.hp || 0, sp: gear.card.sp || 0, refine: 0, card: null });
         gear.card = null; calcDerived(); sendJoin(true);
       }
       break;
@@ -3724,6 +3755,7 @@ function handleAction(d) {
       const cap = whTab === 'personal' ? 30 : 50;
       const it = findItem(d.uid);
       if (!it) break;
+      if (isEquippedItem(it)) { toast('裝備中的物品不能存倉庫，先卸下'); break; }
       if (wh.items.length >= cap) { toast('倉庫已滿（' + cap + ' 格）'); break; }
       wh.items.push(it);
       char.inventory = char.inventory.filter((i) => i.uid !== d.uid);

@@ -712,7 +712,7 @@ function rollDrop(def) {
     return { name: `${def.name}卡片`, type: 'card', stat, amount };
   }
   if (def.drop && Math.random() < (def.dropChance || 0)) {
-    return { name: def.drop.name, type: def.drop.type, atk: def.drop.atk || 0, def: def.drop.def || 0 };
+    return { name: def.drop.name, type: def.drop.type, atk: def.drop.atk || 0, matk: def.drop.matk || 0, def: def.drop.def || 0, hp: def.drop.hp || 0, sp: def.drop.sp || 0 };
   }
   return null;
 }
@@ -752,16 +752,18 @@ function derivedFromChar(c) {
   const st = Object.assign({ str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 }, c.stats || {});
   const inv = Array.isArray(c.inventory) ? c.inventory : [];
   const eq = c.equipped || {};
-  const weapon = inv.find((i) => i && i.uid === eq.weapon) || null;
-  const armor = inv.find((i) => i && i.uid === eq.armor) || null;
-  const itemAtk = (it) => (it ? Math.round((it.atk || 0) * (1 + (it.refine || 0) * 0.12) + (it.card && it.card.atk ? it.card.atk : 0)) : 0);
-  const itemDef = (it) => (it ? Math.round((it.def || 0) * (1 + (it.refine || 0) * 0.12) + (it.card && it.card.def ? it.card.def : 0)) : 0);
+  // 9 欄裝備全加總（比照前端 calcDerived / equippedStatSum）
+  const EQUIP_SLOTS = ['weapon', 'helmet', 'armor', 'shield', 'shoes', 'cape', 'gloves', 'ring', 'necklace'];
+  const itemStat = (it, key) => (it ? Math.round((it[key] || 0) * (1 + (it.refine || 0) * 0.12) + (it.card && it.card[key] ? it.card[key] : 0)) : 0);
+  const equippedItems = EQUIP_SLOTS.map((slot) => inv.find((i) => i && i.uid === eq[slot]) || null);
+  const statSum = (key) => equippedItems.reduce((sum, it) => sum + itemStat(it, key), 0);
+  const weapon = equippedItems[0];
   const level = Math.max(1, Math.floor(numSim(c.level, 1)));
-  const maxHp = Math.round(120 + level * 22 + st.vit * 14 + ((c.job === 'swordsman' || c.job === 'swordman') ? level * 8 : 0));
-  const maxSp = Math.round(50 + level * 7 + st.int * 9);
-  const atk = Math.round(12 + st.str * 2.2 + st.dex * 0.6 + level * 1.5 + itemAtk(weapon));
-  const matk = Math.round(12 + st.int * 2.8 + level * 1.5 + itemAtk(weapon) * 0.6);
-  const def = Math.round(st.vit * 0.7 + itemDef(armor) + itemDef(weapon) * 0.2);
+  const maxHp = Math.round(120 + level * 22 + st.vit * 14 + ((c.job === 'swordsman' || c.job === 'swordman') ? level * 8 : 0) + statSum('hp'));
+  const maxSp = Math.round(50 + level * 7 + st.int * 9 + statSum('sp'));
+  const atk = Math.round(12 + st.str * 2.2 + st.dex * 0.6 + level * 1.5 + statSum('atk'));
+  const matk = Math.round(12 + st.int * 2.8 + level * 1.5 + statSum('matk') + itemStat(weapon, 'atk') * 0.6);
+  const def = Math.round(st.vit * 0.7 + statSum('def'));
   const range = (c.job === 'archer' || c.job === 'mage') ? 260 : 78;
   const atkInterval = clampSim(950 - st.agi * 12, 380, 950);
   return { maxHp, maxSp, atk, matk, def, range, atkInterval };
@@ -890,10 +892,13 @@ function simulateOfflineAuto(c, now, opts) {
       if (c.inventory.length < OFFLINE_INVENTORY_CAP) {
         const item = drop.type === 'card'
           ? { uid: 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), name: drop.name, type: 'card',
-              atk: (drop.stat === 'atk' || drop.stat === 'matk') ? drop.amount : 0,
-              def: (drop.stat === 'def' || drop.stat === 'maxHp') ? drop.amount : 0, refine: 0, card: null }
+              atk: drop.stat === 'atk' ? drop.amount : 0,
+              matk: drop.stat === 'matk' ? drop.amount : 0,
+              def: drop.stat === 'def' ? drop.amount : 0,
+              hp: drop.stat === 'maxHp' ? drop.amount : 0,
+              sp: 0, refine: 0, card: null }
           : { uid: 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), name: drop.name, type: drop.type,
-              atk: drop.atk || 0, def: drop.def || 0, refine: 0, card: null };
+              atk: drop.atk || 0, matk: drop.matk || 0, def: drop.def || 0, hp: drop.hp || 0, sp: drop.sp || 0, refine: 0, card: null };
         c.inventory.push(item);
         report.items.push(item.name);
       } else {
