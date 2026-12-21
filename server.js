@@ -853,7 +853,7 @@ function simulateOfflineAuto(c, now, opts) {
   while (remaining > 0 && report.kills < 20000) {
     const eligible = data.monsters.filter((d) => d.map === map && (wanted.length
       ? wanted.includes(d.id)
-      : !d.boss && !d.elite && d.level <= c.level + 4));
+      : true)); // 未指定獵物：全部怪都打
     if (!eligible.length) { report.stoppedReason = '目前地圖沒有適合自動戰鬥的怪物'; break; }
     const def = eligible[Math.floor(Math.random() * eligible.length)];
     // DPS：普攻傷害（伺服器減免公式 + 暴擊期望 1.06）× 自動技能係數 1.1 ÷ 攻速間隔

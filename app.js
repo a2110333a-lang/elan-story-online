@@ -158,6 +158,7 @@ function normalizeSave(s) {
   if (!Array.isArray(s.characters)) s.characters = [];
   s.characters = s.characters.slice(0, 6).map((c) => (c ? Object.assign(newCharacter(c.name || '冒險者', 0, HAIR_COLORS[1]), c) : null));
   while (s.characters.length < 6) s.characters.push(null);
+  let typeByName = null; // 供共用倉庫修正舊物品類型用
   s.characters.forEach((c) => {
     if (!c) return;
     c.stats = Object.assign({ str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 }, c.stats || {});
@@ -165,12 +166,18 @@ function normalizeSave(s) {
     c.settings = Object.assign({ autoHpPct: 80, autoSpPct: 30, autoBlue: true, targetMonsters: [], autoSkills: {} }, c.settings || {});
     c.equipped = Object.assign(emptyEquipped(), c.equipped || {}); // 舊存檔補齊新欄位，舊武器/盔甲保留
     // 依名稱修正舊物品類型（例如更新前掉的古木盾被記成盔甲）
-    if (Array.isArray(c.inventory) && typeof DATA !== 'undefined' && DATA.shop) {
-      const typeByName = {};
-      DATA.shop.forEach((x) => { if (EQUIP_TYPES.includes(x.type)) typeByName[x.name] = x.type; });
-      (DATA.monsters || []).forEach((m) => { if (m.drop && EQUIP_TYPES.includes(m.drop.type)) typeByName[m.drop.name] = m.drop.type; });
-      c.inventory.forEach((it) => {
-        if (it && typeByName[it.name] && EQUIP_TYPES.includes(it.type)) it.type = typeByName[it.name];
+    if (typeof DATA !== 'undefined' && DATA.shop) {
+      if (!typeByName) {
+        typeByName = {};
+        DATA.shop.forEach((x) => { if (EQUIP_TYPES.includes(x.type)) typeByName[x.name] = x.type; });
+        (DATA.monsters || []).forEach((m) => { if (m.drop && EQUIP_TYPES.includes(m.drop.type)) typeByName[m.drop.name] = m.drop.type; });
+      }
+      // 背包與個人倉庫都要修正，否則倉庫取出舊裝備又會變回盔甲
+      [c.inventory, c.warehouse && c.warehouse.items].forEach((items) => {
+        if (!Array.isArray(items)) return;
+        items.forEach((it) => {
+          if (it && typeByName[it.name] && EQUIP_TYPES.includes(it.type)) it.type = typeByName[it.name];
+        });
       });
     }
     // 修正舊版把頭盔/盾牌/項鍊等都塞進盔甲欄的問題：依物品類型搬回正確欄位
@@ -198,6 +205,10 @@ function normalizeSave(s) {
   if (typeof s.activeSlot !== 'number' || s.activeSlot < 0 || s.activeSlot > 5) s.activeSlot = 0;
   s.sharedWarehouse = Object.assign({ items: [], zeny: 0 }, s.sharedWarehouse || {});
   if (!Array.isArray(s.sharedWarehouse.items)) s.sharedWarehouse.items = [];
+  // 共用倉庫的舊裝備同樣依名稱修正類型
+  if (typeByName) s.sharedWarehouse.items.forEach((it) => {
+    if (it && typeByName[it.name] && EQUIP_TYPES.includes(it.type)) it.type = typeByName[it.name];
+  });
   s.version = 1;
   s.savedAt = typeof s.savedAt === 'number' ? s.savedAt : 0;
   return s;
@@ -2922,9 +2933,7 @@ function autoTargetValid(m) {
   if (!def) return false;
   const wanted = char.settings.targetMonsters || [];
   if (wanted.length) return wanted.includes(m.defId);
-  if (def.boss || def.elite) return false;
-  if (def.level > char.level + 4) return false;
-  return true;
+  return true; // 未指定獵物：全部怪都打（含菁英/BOSS/高等級）
 }
 function autoPickTarget() {
   const wanted = char.settings.targetMonsters || [];
@@ -3030,7 +3039,7 @@ function gameTick(frameNow) {
       else if (wanted.length) {
         const names = wanted.map((id) => { const d = monsterDef(id); return d ? d.name : id; }).join('、');
         systemChat('🤖 自動戰鬥待命：目前地圖沒有指定怪物「' + names + '」，不會改打其他怪。');
-      } else systemChat('🤖 自動戰鬥待命：附近沒有適合的怪物（避開 MVP/精英與等級過高者）。');
+      } else systemChat('🤖 自動戰鬥待命：附近沒有怪物。');
     }
   }
   const target = currentTarget();
