@@ -4153,6 +4153,7 @@ function handleAction(d) {
     default: break;
   }
   calcDerived(); updateHud(); scheduleSave();
+  putSave(true); // 買賣/裝備/精煉等重要操作立即存檔，重新整理不遺失
   if (!$('panelModal').classList.contains('hidden')) renderPanel();
 }
 
