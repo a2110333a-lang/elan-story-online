@@ -2944,7 +2944,7 @@ function autoPickTarget() {
     const def = monsterDef(m.defId);
     const d = Math.hypot(m.x - char.x, m.y - char.y);
     // 選最近的怪（殘血優先收尾），不依等級偏好，附近有什麼打什麼
-    const score = d + (m.hp / Math.max(1, m.maxHp)) * 30 + (m.defId === lastAutoDefId ? 350 : 0);
+    const score = d + (m.hp / Math.max(1, m.maxHp)) * 30 + (m.defId === lastAutoDefId ? 3000 : 0);
     if (score < bestScore) { bestScore = score; best = m; }
   });
   return best;
