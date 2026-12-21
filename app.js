@@ -204,8 +204,9 @@ function backupSaveLocal() {
 }
 // 開著自動戰鬥（野外）時持續更新離線打怪旗標，startedAt 約等於最後在線時刻；
 // 關頁面後伺服器依此結算離線收益（上限 8 小時）。
+function awayFromGame() { return document.hidden || !document.hasFocus(); }
 function touchOfflineAuto() {
-  if (!char || document.hidden) return;
+  if (!char || awayFromGame()) return;
   if (autoBattle && char.map !== 'town' && char.hp > 0) {
     char.offlineAuto = { on: true, map: char.map, startedAt: Date.now() };
   }
@@ -219,8 +220,9 @@ function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(putSave, 800);
 }
-async function putSave() {
+async function putSave(force) {
   if (!save || !token || !saveLoaded) return;
+  if (!force && awayFromGame()) return;
   backupSaveLocal();
   try {
     const bodyText = JSON.stringify({ save });
@@ -251,13 +253,18 @@ function flushSave() {
   touchOfflineAuto();
   save.savedAt = Date.now();
   backupSaveLocal();
-  putSave();
+  putSave(true);
 }
 window.addEventListener('beforeunload', flushSave);
 window.addEventListener('pagehide', flushSave);
 let hiddenAt = 0, settlingResume = false;
+window.addEventListener('blur', () => { if (!hiddenAt) { hiddenAt = Date.now(); flushSave(); } });
+window.addEventListener('focus', () => settleOnReturn());
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); flushSave(); return; }
+  if (document.hidden) { if (!hiddenAt) hiddenAt = Date.now(); flushSave(); return; }
+  settleOnReturn();
+});
+function settleOnReturn() {
   // 切回遊戲畫面：離開超過 1 分鐘且開著自動戰鬥，向伺服器結算離線打怪
   if (!inGame || !token || !saveLoaded || !autoBattle || settlingResume) return;
   if (!hiddenAt || Date.now() - hiddenAt < 60000) return;
@@ -280,9 +287,9 @@ document.addEventListener('visibilitychange', () => {
     hiddenAt = 0;
     scheduleSave(); // 恢復 heartbeat，繼續累積下一次離線
   })();
-});
+}
 // 每 15 秒自動存檔一次，長時間掛機也不怕
-setInterval(() => { if (inGame && save && token && !document.hidden) scheduleSave(); }, 15000);
+setInterval(() => { if (inGame && save && token && !awayFromGame()) scheduleSave(); }, 15000);
 
 /* ---------------- 屬性推導 ---------------- */
 function equippedItem(slot) {

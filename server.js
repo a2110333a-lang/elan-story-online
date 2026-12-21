@@ -1429,7 +1429,7 @@ async function offlineAutoTick() {
       let changed = false;
       for (const c of save.characters) {
         if (!c || !c.offlineAuto || !c.offlineAuto.on) continue;
-        const stale = now - numSim(c.offlineAuto.startedAt, 0) > 90000;
+        const stale = now - numSim(c.offlineAuto.startedAt, 0) > 45000;
         if (onlineIds.has(userId) && !stale) continue; // 正在玩，心跳正常
         if (simulateOfflineAuto(c, now, { minSec: 30, keepGoing: true, mergeReport: true })) changed = true;
       }
