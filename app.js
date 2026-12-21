@@ -1767,6 +1767,13 @@ function mergeMonsters(list) {
 }
 function handleWs(msg) {
   switch (msg.type) {
+    case 'kicked':
+      // 同帳號在其他裝置登入：停止重連與存檔，回到登入畫面
+      inGame = false; autoBattle = false;
+      closeWs();
+      alert('此帳號已在其他裝置登入，你已被登出。');
+      logout();
+      break;
     case 'welcome':
       playerId = msg.playerId;
       players = (msg.players || []).filter((p) => p.id !== playerId);

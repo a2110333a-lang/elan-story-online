@@ -1106,6 +1106,14 @@ wss.on('connection', (ws, req) => {
     partyId: null,
     partyInvites: new Map(), // fromId -> expiresAt（同一人重複邀請覆蓋）
   };
+  // 一個帳號只能登入一個角色：新連線進來，舊連線踢下線
+  for (const [oldWs, oldPlayer] of players) {
+    if (oldPlayer.userId === player.userId) {
+      send(oldWs, { type: 'kicked', reason: '此帳號已在其他裝置登入' });
+      try { oldWs.close(4002, 'duplicate-login'); } catch (e) { /* noop */ }
+      players.delete(oldWs);
+    }
+  }
   players.set(ws, player);
 
   ws.on('message', (raw) => {
