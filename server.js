@@ -24,6 +24,8 @@ const PUBLIC_DIR = __dirname; // 扁平版：前端檔案與 server.js 同層，
 const PUBLIC_FILES = new Set(['/index.html', '/app.js', '/style.css', '/bgm.mp3']);
 let BGM_BUFFER = null;
 try { BGM_BUFFER = Buffer.from(fs.readFileSync(path.join(PUBLIC_DIR, 'bgm.b64'), 'utf8'), 'base64'); } catch (e) { /* 無主題曲檔案時 /bgm.mp3 回 404 */ }
+let MONSTERS_BUFFER = null;
+try { MONSTERS_BUFFER = Buffer.from(fs.readFileSync(path.join(PUBLIC_DIR, 'monsters.b64'), 'utf8'), 'base64'); } catch (e) { /* 無怪物圖時前端用繪製造型 */ }
 const SAVE_MAX_BYTES = 512 * 1024;
 const BODY_MAX_BYTES = SAVE_MAX_BYTES + 64 * 1024;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -408,6 +410,11 @@ function serveStatic(req, res, url) {
   } catch {
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('bad request');
+  }
+  if (pathname === '/monsters.webp') {
+    if (!MONSTERS_BUFFER) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('not found'); }
+    res.writeHead(200, { 'Content-Type': 'image/webp', 'Content-Length': MONSTERS_BUFFER.length, 'Cache-Control': 'public, max-age=86400' });
+    return res.end(req.method === 'HEAD' ? undefined : MONSTERS_BUFFER);
   }
   if (pathname === '/bgm.mp3') {
     if (!BGM_BUFFER) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('not found'); }

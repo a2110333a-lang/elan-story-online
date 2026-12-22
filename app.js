@@ -1055,6 +1055,13 @@ function drawHair(ctx, style, color) {
 }
 
 /* ---------------- 怪物繪製 ---------------- */
+
+/* 怪物圖鑑圖（使用者提供的 sprite sheet 切圖，5x5） */
+const MONSTER_SPRITE_ORDER = ['slime','mushroom','wild_rabbit','bee','plains_wolf','forest_sprite','venom_spider','treant','shadow_panther','mist_witch','skeleton','gargoyle','cursed_knight','ruin_mage','ruin_guardian','flame_lizard','magma_golem','ash_harpy','magma_scorpion','lava_drake','snow_wolf','ice_sprite','frost_giant','blizzard_witch','snow_queen'];
+const monsterAtlas = new Image();
+let monsterAtlasReady = false;
+monsterAtlas.onload = () => { monsterAtlasReady = true; };
+monsterAtlas.src = '/monsters.webp';
 function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
   const size = def.size || 26;
   const s = size / 26;
@@ -1079,6 +1086,15 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
   }
   if (hurtFx) ctx.translate(hurtFx.dx || 0, 0); // 擊退視覺偏移
   ctx.translate(0, -hop); ctx.scale(s * (hurtFx ? hurtFx.sx : 1), s * (hurtFx ? hurtFx.sy : 1));
+  const spriteIdx = MONSTER_SPRITE_ORDER.indexOf(def.id);
+  if (monsterAtlasReady && spriteIdx >= 0) {
+    const cell = 160, dw = 74, dh = 74;
+    if (hurtFlash) ctx.globalAlpha = 0.55;
+    ctx.drawImage(monsterAtlas, (spriteIdx % 5) * cell, Math.floor(spriteIdx / 5) * cell, cell, cell, -dw / 2, -dh + 4, dw, dh);
+    ctx.globalAlpha = 1;
+    ctx.restore();
+    return;
+  }
   const col = hurtFlash ? '#ffffff' : (def.color || '#9a9a9a');
   ctx.fillStyle = col; ctx.strokeStyle = col; ctx.lineCap = 'round';
   const shape = { bird: 'fly', insect: 'fly', tree: 'plant', golem: 'biped', humanoid: 'biped', mushroom: 'blob', spider: 'beast' }[def.shape] || def.shape || 'blob';
