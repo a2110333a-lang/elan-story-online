@@ -119,6 +119,17 @@ const shop = [
   { id: 'frost_blade', name: '霜雪之刃', type: 'weapon', price: 15000, atk: 75 },
   { id: 'apprentice_staff', name: '學徒法杖', type: 'weapon', price: 450, atk: 3, matk: 14 },
   { id: 'sage_staff', name: '賢者法杖', type: 'weapon', price: 5000, atk: 10, matk: 50 },
+  // 弓手武器
+  { id: 'short_bow', name: '短弓', type: 'weapon', price: 400, atk: 10 },
+  { id: 'hunter_bow', name: '獵弓', type: 'weapon', price: 1400, atk: 22 },
+  { id: 'elf_longbow', name: '精靈長弓', type: 'weapon', price: 4800, atk: 42, sp: 30 },
+  { id: 'wind_bow', name: '疾風之弓', type: 'weapon', price: 14000, atk: 68, hp: 100, sp: 60 },
+  // 弓手防具
+  { id: 'feather_cap', name: '羽毛帽', type: 'helmet', price: 800, atk: 4, def: 5, hp: 40 },
+  { id: 'hunter_leather', name: '獵人皮甲', type: 'armor', price: 3200, atk: 8, def: 20, hp: 100 },
+  { id: 'wind_bracers', name: '疾風護腕', type: 'gloves', price: 3600, atk: 16, def: 6, sp: 30 },
+  { id: 'hunter_boots', name: '獵人長靴', type: 'shoes', price: 3000, atk: 6, def: 10, hp: 80 },
+  { id: 'wing_cape', name: '羽翼披風', type: 'cape', price: 6500, atk: 12, def: 12, hp: 150, sp: 40 },
 
   { id: 'cloth_armor', name: '布衣', type: 'armor', price: 120, def: 3 },
   { id: 'leather_armor', name: '皮甲', type: 'armor', price: 500, def: 8 },
