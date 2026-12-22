@@ -192,6 +192,15 @@ function normalizeSave(s) {
         }
       });
     }
+    // 修正重複 uid：同 uid 會讓鑲嵌/賣出抓到錯的物品
+    if (Array.isArray(c.inventory)) {
+      const seenUids = new Set();
+      c.inventory.forEach((it) => {
+        if (!it) return;
+        if (!it.uid || seenUids.has(it.uid)) it.uid = uid();
+        seenUids.add(it.uid);
+      });
+    }
     c.warehouse = Object.assign({ items: [], zeny: 0 }, c.warehouse || {});
     if (!Array.isArray(c.inventory)) c.inventory = [];
     if (!Array.isArray(c.warehouse.items)) c.warehouse.items = [];
@@ -3704,7 +3713,7 @@ function panelCard() {
     html += '<div class="list-row"><div class="grow"><b>🃏 ' + esc(c.name) + (count > 1 ? ' ×' + count : '') + '</b>' +
       '<div class="sub">' + esc(itemLabel(c)) + (count > 1 ? '（鑲嵌時用最強的一張）' : '') + '</div></div>' +
       (gears.length
-        ? gears.map(({ it, tag, count }) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-gear="' + it.uid + '">鑲嵌到' + esc(it.name) + (count > 1 ? ' ×' + count : '') + '（' + tag + '）</button>').join('')
+        ? gears.map(({ it, tag, count }) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-cardname="' + esc(c.name) + '" data-gear="' + it.uid + '">鑲嵌到' + esc(it.name) + (count > 1 ? ' ×' + count : '') + '（' + tag + '）</button>').join('')
         : '<span class="muted">沒有可鑲嵌的裝備</span>') + '</div>';
   });
   html += '<h3 class="section-title">裝備鑲嵌狀態</h3>';
@@ -4115,13 +4124,18 @@ function handleAction(d) {
       break;
     }
     case 'embed': {
-      const card = findItem(d.uid);
+      let card = findItem(d.uid);
+      if (d.cardname && (!card || card.name !== d.cardname)) {
+        const same = char.inventory.filter((i) => i.type === 'card' && i.name === d.cardname);
+        const power = (x) => (x.atk || 0) + (x.matk || 0) + (x.def || 0) + (x.hp || 0) / 10 + (x.sp || 0) / 10;
+        card = same.sort((a, b) => power(b) - power(a))[0] || card;
+      }
       const gear = d.gear ? findItem(d.gear) : equippedItem(d.slot);
       if (!card || card.type !== 'card') break;
       if (!gear) { toast('先裝備' + (SLOT_NAMES[d.slot] || '裝備') + '再鑲嵌'); break; }
       if (gear.card) char.inventory.push({ uid: uid(), name: gear.card.name, type: 'card', atk: gear.card.atk || 0, matk: gear.card.matk || 0, def: gear.card.def || 0, hp: gear.card.hp || 0, sp: gear.card.sp || 0, refine: 0, card: null });
       gear.card = { name: card.name, atk: card.atk || 0, matk: card.matk || 0, def: card.def || 0, hp: card.hp || 0, sp: card.sp || 0 };
-      char.inventory = char.inventory.filter((i) => i.uid !== d.uid);
+      char.inventory = char.inventory.filter((i) => i.uid !== card.uid);
       calcDerived(); sendJoin(true);
       toast('🃏 已將' + card.name + '鑲嵌到' + gear.name);
       break;
