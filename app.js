@@ -794,7 +794,7 @@ function drawCharacter(ctx, x, y, s, opts) {
   const skinGrad = ctx.createLinearGradient(0, -74, 0, -46);
   skinGrad.addColorStop(0, '#ffe6c8'); skinGrad.addColorStop(1, skinDark);
   ctx.fillStyle = skinGrad;
-  ctx.beginPath(); ctx.arc(0, -60, 13.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(0, -60, 15, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = outline; ctx.lineWidth = 1.5; ctx.stroke();
   /* 臉：大眼+高光、眉毛、腮紅、嘴 */
   const blink = o.idle && (o.idle % 3400) > 3260;
@@ -804,9 +804,9 @@ function drawCharacter(ctx, x, y, s, opts) {
       ctx.beginPath(); ctx.moveTo(ex - 2.4, -59.5); ctx.quadraticCurveTo(ex, -57.8, ex + 2.4, -59.5); ctx.stroke();
     } else {
       ctx.fillStyle = '#fff';
-      ctx.beginPath(); ctx.ellipse(ex, -59.5, 2.7, 3.4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(ex, -59.5, 3.2, 4.1, 0, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#4a2e1e';
-      ctx.beginPath(); ctx.ellipse(ex + 0.4, -59.2, 1.9, 2.7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(ex + 0.4, -59.2, 2.3, 3.3, 0, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#1d120b';
       ctx.beginPath(); ctx.ellipse(ex + 0.4, -59, 1, 1.6, 0, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#fff';
@@ -818,7 +818,7 @@ function drawCharacter(ctx, x, y, s, opts) {
     ctx.strokeStyle = shadeColor(o.hairColor, -0.15); ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.moveTo(ex - 2.6, -64.6); ctx.quadraticCurveTo(ex, -65.8, ex + 2.6, -64.4); ctx.stroke();
   });
-  ctx.fillStyle = 'rgba(245,130,130,.55)';
+  ctx.fillStyle = 'rgba(245,130,150,.7)';
   ctx.beginPath(); ctx.ellipse(8.6, -54.5, 3.4, 2.1, 0, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.ellipse(-8.6, -54.5, 3.4, 2.1, 0, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = 'rgba(200,130,90,.8)';
@@ -1085,6 +1085,11 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
     ctx.beginPath(); ctx.ellipse(0, -14, 19 * sq, 15 / sq, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,.45)';
     ctx.beginPath(); ctx.ellipse(-7, -22, 6, 4, -0.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#3f8a4d'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0, -28); ctx.quadraticCurveTo(1, -34, 4, -36); ctx.stroke();
+    ctx.fillStyle = '#5cb85c';
+    ctx.beginPath(); ctx.ellipse(7, -37, 5, 3, 0.5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-3, -38, 4.4, 2.7, -0.6, 0, Math.PI * 2); ctx.fill();
   } else if (shape === 'fly') {
     const flap = Math.sin(t / 60 + x) * 0.7;
     ctx.fillStyle = 'rgba(255,255,255,.75)';
@@ -1107,6 +1112,9 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
     ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(-21, -24); ctx.quadraticCurveTo(-32, -30, -30, -16); ctx.stroke();
     ctx.fillStyle = 'rgba(255,255,255,.85)';
     ctx.beginPath(); ctx.moveTo(26, -22); ctx.lineTo(29, -16); ctx.lineTo(23, -18); ctx.fill();
+    ctx.fillStyle = 'rgba(245,160,180,.9)';
+    ctx.beginPath(); ctx.moveTo(16.5, -38); ctx.lineTo(17.5, -43); ctx.lineTo(19.5, -38.5); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(25.5, -38); ctx.lineTo(27, -42.5); ctx.lineTo(28.5, -37.5); ctx.fill();
   } else if (shape === 'plant') {
     ctx.fillRect(-6, -30, 12, 30);
     ctx.beginPath(); ctx.arc(0, -42, 20, 0, Math.PI * 2); ctx.fill();
@@ -1136,7 +1144,7 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
     const swing = Math.sin(t / 300 + x * 0.04) * 5;
     ctx.beginPath(); ctx.moveTo(-13, -44); ctx.lineTo(-20, -28 + swing); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(13, -44); ctx.lineTo(20, -28 - swing); ctx.stroke();
-    ctx.beginPath(); ctx.arc(0, -62, 12, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, -62, 13.5, 0, Math.PI * 2); ctx.fill();
     if (def.boss || def.elite) {
       ctx.fillStyle = '#ffd97a';
       ctx.beginPath(); ctx.moveTo(-9, -70); ctx.lineTo(-9, -80); ctx.lineTo(-4, -73); ctx.lineTo(0, -82);
@@ -1154,11 +1162,11 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
   const ey = shape === 'blob' ? -16 : shape === 'fly' ? -22 : shape === 'beast' ? -30 : shape === 'plant' ? -44 : shape === 'dragon' ? -56 : -63;
   const ex = shape === 'beast' ? 23 : 5;
   ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.ellipse(ex - 5, ey, 3.1, 3.7, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(ex + 5, ey, 3.1, 3.7, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(ex - 5, ey, 4, 4.8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(ex + 5, ey, 4, 4.8, 0, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = def.aggressive ? '#ff2b2b' : '#22262e';
-  ctx.beginPath(); ctx.arc(ex - 5, ey + 0.4, 2.1, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(ex + 5, ey + 0.4, 2.1, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(ex - 5, ey + 0.4, 2.7, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(ex + 5, ey + 0.4, 2.7, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.beginPath(); ctx.arc(ex - 4.2, ey - 0.8, 0.85, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.arc(ex + 5.8, ey - 0.8, 0.85, 0, Math.PI * 2); ctx.fill();
@@ -1167,7 +1175,7 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
     ctx.beginPath(); ctx.moveTo(ex - 8.5, ey - 6); ctx.lineTo(ex - 2, ey - 3.6); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(ex + 8.5, ey - 6); ctx.lineTo(ex + 2, ey - 3.6); ctx.stroke();
   }
-  if (shape === 'blob' || shape === 'fly') { // 腮紅 + 小嘴
+  { // 腮紅 + 小嘴（全部怪物都可愛）
     ctx.fillStyle = 'rgba(245,130,150,.55)';
     ctx.beginPath(); ctx.ellipse(ex - 11, ey + 6, 3.6, 2.2, 0, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.ellipse(ex + 11, ey + 6, 3.6, 2.2, 0, 0, Math.PI * 2); ctx.fill();
