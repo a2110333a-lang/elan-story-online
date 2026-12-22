@@ -3593,7 +3593,7 @@ function panelBag() {
     html += '<button class="btn" data-action="sellallgear">💰 賣出全部未裝備裝備（' + sellableGear.length + ' 件）</button>';
   if (!char.inventory.length) html += '<p class="muted">背包是空的。去商店買裝備，或打怪掉寶！</p>';
   // 同名同精煉同卡片的物品數量（供一鍵全賣）
-  const sameKey = (it) => [it.name, it.refine || 0, it.card ? it.card.name : '', it.atk || 0, it.matk || 0, it.def || 0, it.hp || 0, it.sp || 0].join('|');
+  const sameKey = (it) => [it.name, it.refine || 0, it.card ? it.card.name : ''].join('|');
   const sameCounts = {};
   char.inventory.forEach((it) => {
     if (isEquippedItem(it)) return;
@@ -4015,7 +4015,7 @@ function handleAction(d) {
     case 'sellall': {
       const it = findItem(d.uid);
       if (!it) break;
-      const key = (x) => [x.name, x.refine || 0, x.card ? x.card.name : '', x.atk || 0, x.matk || 0, x.def || 0, x.hp || 0, x.sp || 0].join('|');
+      const key = (x) => [x.name, x.refine || 0, x.card ? x.card.name : ''].join('|');
       const group = char.inventory.filter((x) => key(x) === key(it) && !isEquippedItem(x));
       const total = group.reduce((sum, x) => sum + sellPrice(x), 0);
       if (group.length > 1 && confirm('賣出全部 ' + group.length + ' 件「' + itemName(it) + '」，共換取 ' + fmt(total) + ' Zeny？')) {
