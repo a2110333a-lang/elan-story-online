@@ -1088,7 +1088,7 @@ function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
   ctx.translate(0, -hop); ctx.scale(s * (hurtFx ? hurtFx.sx : 1), s * (hurtFx ? hurtFx.sy : 1));
   const spriteIdx = MONSTER_SPRITE_ORDER.indexOf(def.id);
   if (monsterAtlasReady && spriteIdx >= 0) {
-    const cell = 128, dw = 72, dh = 72;
+    const cell = 128, dw = 88, dh = 88;
     const frame = Math.floor(t / 190 + x * 0.013) % 4; // 走路動畫 4 幀輪播
     if (hurtFlash) ctx.globalAlpha = 0.55;
     ctx.drawImage(monsterAtlas, frame * cell, spriteIdx * cell, cell, cell, -dw / 2, -dh + 4, dw, dh);
