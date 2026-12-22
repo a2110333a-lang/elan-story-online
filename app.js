@@ -3607,6 +3607,7 @@ function panelBag() {
       '<div class="sub">' + esc(itemLabel(it)) + '　售價 ' + fmt(sellPrice(it)) + ' Zeny</div></div>';
     if (EQUIP_TYPES.includes(it.type) && !equipped)
       html += '<button class="btn primary" data-action="equip" data-uid="' + it.uid + '">裝備</button>';
+    if (it.type === 'card') html += '<button class="btn primary" data-action="gocard">🃏 去鑲嵌</button>';
     if (!equipped) html += '<button class="btn" data-action="sell" data-uid="' + it.uid + '">賣出</button>';
     if (!equipped && sameCounts[sameKey(it)] > 1)
       html += '<button class="btn" data-action="sellall" data-uid="' + it.uid + '">全賣 ×' + sameCounts[sameKey(it)] + '</button>';
@@ -3661,25 +3662,27 @@ function panelRefine() {
 }
 
 function panelCard() {
-  let html = '<p class="muted">打怪有機會掉落卡片，鑲嵌到裝備中可獲得額外攻防加成。每件裝備可鑲嵌 1 張，換卡時舊卡會回到背包。</p>';
-  html += '<h3 class="section-title">裝備鑲嵌狀態</h3>';
-  EQUIP_SLOTS.forEach(([slot, label]) => {
-    const it = equippedItem(slot);
-    html += '<div class="list-row"><div class="grow"><b>' + label + '：</b>' +
-      (it ? esc(itemName(it)) + '<div class="sub">' + (it.card ? '🃏 ' + esc(it.card.name) + '（' + esc(itemLabel(it.card)) + '）' : '尚未鑲嵌卡片') + '</div>'
-          : '<span class="muted">未裝備（先到背包裝備）</span>') + '</div>' +
-      (it && it.card ? '<button class="btn" data-action="removecard" data-slot="' + slot + '">取下卡片</button>' : '') + '</div>';
-  });
-  html += '<h3 class="section-title">持有的卡片</h3>';
+  let html = '<p class="muted">打怪掉落卡片，鑲嵌到裝備可獲得額外加成。每件裝備可鑲嵌 1 張，換卡時舊卡會回到背包。裝備中和背包裡的裝備都能鑲。</p>';
   const cards = char.inventory.filter((i) => i.type === 'card');
+  const gears = [];
+  EQUIP_SLOTS.forEach(([slot]) => { const it = equippedItem(slot); if (it) gears.push({ it, tag: '裝備中・' + SLOT_NAMES[slot] }); });
+  char.inventory.filter((i) => EQUIP_TYPES.includes(i.type) && !isEquippedItem(i))
+    .forEach((it) => gears.push({ it, tag: '背包・' + (SLOT_NAMES[it.type] || '') }));
+  html += '<h3 class="section-title">持有的卡片（' + cards.length + ' 張）</h3>';
   if (!cards.length) html += '<p class="muted">還沒有卡片，多打怪碰碰運氣！</p>';
-  const equippedSlots = EQUIP_SLOTS.filter(([slot]) => equippedItem(slot));
   cards.forEach((c) => {
     html += '<div class="list-row"><div class="grow"><b>🃏 ' + esc(c.name) + '</b>' +
       '<div class="sub">' + esc(itemLabel(c)) + '</div></div>' +
-      (equippedSlots.length
-        ? equippedSlots.map(([slot]) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-slot="' + slot + '">鑲嵌' + SLOT_NAMES[slot] + '</button>').join('')
-        : '<span class="muted">先裝備任一裝備再鑲嵌</span>') + '</div>';
+      (gears.length
+        ? gears.map(({ it, tag }) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-gear="' + it.uid + '">鑲嵌到' + esc(it.name) + '（' + tag + '）</button>').join('')
+        : '<span class="muted">沒有可鑲嵌的裝備</span>') + '</div>';
+  });
+  html += '<h3 class="section-title">裝備鑲嵌狀態</h3>';
+  if (!gears.length) html += '<p class="muted">還沒有裝備，先去商店買或打怪掉落。</p>';
+  gears.forEach(({ it, tag }) => {
+    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b> <span class="tag">' + tag + '</span>' +
+      '<div class="sub">' + (it.card ? '🃏 ' + esc(it.card.name) + '（' + esc(itemLabel(it.card)) + '）' : '尚未鑲嵌卡片') + '</div></div>' +
+      (it.card ? '<button class="btn" data-action="removecard" data-gear="' + it.uid + '">取下卡片</button>' : '') + '</div>';
   });
   return html;
 }
@@ -4030,6 +4033,7 @@ function handleAction(d) {
       }
       break;
     }
+    case 'gocard': openPanel('card'); break;
     case 'potion': usePotion(d.k, true); break;
     case 'buy': {
       const s = DATA.shop.find((x) => x.id === d.id);
@@ -4068,7 +4072,7 @@ function handleAction(d) {
     }
     case 'embed': {
       const card = findItem(d.uid);
-      const gear = equippedItem(d.slot);
+      const gear = d.gear ? findItem(d.gear) : equippedItem(d.slot);
       if (!card || card.type !== 'card') break;
       if (!gear) { toast('先裝備' + (SLOT_NAMES[d.slot] || '裝備') + '再鑲嵌'); break; }
       if (gear.card) char.inventory.push({ uid: uid(), name: gear.card.name, type: 'card', atk: gear.card.atk || 0, matk: gear.card.matk || 0, def: gear.card.def || 0, hp: gear.card.hp || 0, sp: gear.card.sp || 0, refine: 0, card: null });
@@ -4079,7 +4083,7 @@ function handleAction(d) {
       break;
     }
     case 'removecard': {
-      const gear = equippedItem(d.slot);
+      const gear = d.gear ? findItem(d.gear) : equippedItem(d.slot);
       if (gear && gear.card) {
         char.inventory.push({ uid: uid(), name: gear.card.name, type: 'card', atk: gear.card.atk || 0, matk: gear.card.matk || 0, def: gear.card.def || 0, hp: gear.card.hp || 0, sp: gear.card.sp || 0, refine: 0, card: null });
         gear.card = null; calcDerived(); sendJoin(true);
