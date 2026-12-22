@@ -348,7 +348,7 @@ function calcDerived() {
   const buffMul = Date.now() < buffUntil ? 1.2 : 1;
   const maxHp = Math.round(120 + char.level * 22 + g('vit') * 14 + ((char.job === 'swordsman' || char.job === 'swordman') ? char.level * 8 : 0) + equippedStatSum('hp'));
   const maxSp = Math.round(50 + char.level * 7 + g('int') * 9 + equippedStatSum('sp'));
-  const atk = Math.round((12 + g('str') * 2.2 + g('dex') * 0.6 + char.level * 1.5 + equippedStatSum('atk')) * buffMul);
+  const atk = Math.round((12 + (char.job === 'archer' ? g('dex') * 2.2 + g('str') * 0.6 : g('str') * 2.2 + g('dex') * 0.6) + char.level * 1.5 + equippedStatSum('atk')) * buffMul);
   // matk：裝備 matk 全額 + 武器 atk 的 0.6（保留舊法杖只有 atk 時的魔攻）
   const matk = Math.round((12 + g('int') * 2.8 + char.level * 1.5 + equippedStatSum('matk') + itemAtk(weapon) * 0.6) * buffMul);
   const def = Math.round((g('vit') * 0.7 + equippedStatSum('def')) * buffMul);

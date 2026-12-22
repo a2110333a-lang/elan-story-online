@@ -761,7 +761,7 @@ function derivedFromChar(c) {
   const level = Math.max(1, Math.floor(numSim(c.level, 1)));
   const maxHp = Math.round(120 + level * 22 + st.vit * 14 + ((c.job === 'swordsman' || c.job === 'swordman') ? level * 8 : 0) + statSum('hp'));
   const maxSp = Math.round(50 + level * 7 + st.int * 9 + statSum('sp'));
-  const atk = Math.round(12 + st.str * 2.2 + st.dex * 0.6 + level * 1.5 + statSum('atk'));
+  const atk = Math.round(12 + (c.job === 'archer' ? st.dex * 2.2 + st.str * 0.6 : st.str * 2.2 + st.dex * 0.6) + level * 1.5 + statSum('atk'));
   const matk = Math.round(12 + st.int * 2.8 + level * 1.5 + statSum('matk') + itemStat(weapon, 'atk') * 0.6);
   const def = Math.round(st.vit * 0.7 + statSum('def'));
   const range = (c.job === 'archer' || c.job === 'mage') ? 260 : 78;
