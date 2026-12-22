@@ -152,6 +152,7 @@ const shop = [
   { id: 'leather_boots', name: '皮靴', type: 'shoes', price: 450, def: 4, hp: 25 },
   { id: 'knight_boots', name: '騎士長靴', type: 'shoes', price: 2200, def: 9, hp: 70 },
   { id: 'wind_boots', name: '疾風之靴', type: 'shoes', price: 8000, atk: 5, def: 15, hp: 120 },
+  { id: 'dragon_boots', name: '龍鱗靴', type: 'shoes', price: 11000, atk: 8, def: 18, hp: 160 },
   // 披風
   { id: 'linen_cape', name: '麻布披風', type: 'cape', price: 120, def: 2, hp: 15 },
   { id: 'traveler_cape', name: '旅行者披風', type: 'cape', price: 600, def: 5, hp: 40 },
