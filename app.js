@@ -3655,9 +3655,18 @@ function panelRefine() {
       return ea - eb;
     });
   if (!gear.length) html += '<p class="muted">沒有可精煉的裝備，先去商店買裝備。</p>';
+  // 背包裡同名同精煉同卡片的裝備收成一格 ×N（裝備中的單獨列），精煉一次衝其中一件
+  const refineGroups = [];
+  const refineSeen = {};
   gear.forEach((it) => {
+    if (isEquippedItem(it)) { refineGroups.push({ it, count: 1 }); return; }
+    const key = [it.name, it.refine || 0, it.card ? it.card.name : ''].join('|');
+    if (refineSeen[key]) refineSeen[key].count++;
+    else { const g = { it, count: 1 }; refineSeen[key] = g; refineGroups.push(g); }
+  });
+  refineGroups.forEach(({ it, count }) => {
     const maxed = (it.refine || 0) >= 10;
-    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
+    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + (count > 1 ? ' ×' + count : '') + '</b>' +
       '<span class="tag">' + (SLOT_NAMES[it.type] || it.type) + '</span>' +
       (isEquippedItem(it) ? '<span class="tag gold">裝備中</span>' : '') +
       '<div class="sub">' + esc(itemLabel(it)) + (maxed ? '　已達最高精煉' :
@@ -3672,9 +3681,15 @@ function panelCard() {
   let html = '<p class="muted">打怪掉落卡片，鑲嵌到裝備可獲得額外加成。每件裝備可鑲嵌 1 張，換卡時舊卡會回到背包。裝備中和背包裡的裝備都能鑲。</p>';
   const cards = char.inventory.filter((i) => i.type === 'card');
   const gears = [];
-  EQUIP_SLOTS.forEach(([slot]) => { const it = equippedItem(slot); if (it) gears.push({ it, tag: '裝備中・' + SLOT_NAMES[slot] }); });
+  EQUIP_SLOTS.forEach(([slot]) => { const it = equippedItem(slot); if (it) gears.push({ it, tag: '裝備中・' + SLOT_NAMES[slot], count: 1 }); });
+  // 背包裡同名同精煉同卡片的裝備收成一格 ×N，鑲嵌/取卡一次處理其中一件
+  const gearSeen = {};
   char.inventory.filter((i) => EQUIP_TYPES.includes(i.type) && !isEquippedItem(i))
-    .forEach((it) => gears.push({ it, tag: '背包・' + (SLOT_NAMES[it.type] || '') }));
+    .forEach((it) => {
+      const key = [it.name, it.refine || 0, it.card ? it.card.name : ''].join('|');
+      if (gearSeen[key]) gearSeen[key].count++;
+      else { const g = { it, tag: '背包・' + (SLOT_NAMES[it.type] || ''), count: 1 }; gearSeen[key] = g; gears.push(g); }
+    });
   html += '<h3 class="section-title">持有的卡片（' + cards.length + ' 張）</h3>';
   if (!cards.length) html += '<p class="muted">還沒有卡片，多打怪碰碰運氣！</p>';
   // 同名卡片收成一格 ×N，鑲嵌時自動用數值最強的那張
@@ -3689,13 +3704,13 @@ function panelCard() {
     html += '<div class="list-row"><div class="grow"><b>🃏 ' + esc(c.name) + (count > 1 ? ' ×' + count : '') + '</b>' +
       '<div class="sub">' + esc(itemLabel(c)) + (count > 1 ? '（鑲嵌時用最強的一張）' : '') + '</div></div>' +
       (gears.length
-        ? gears.map(({ it, tag }) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-gear="' + it.uid + '">鑲嵌到' + esc(it.name) + '（' + tag + '）</button>').join('')
+        ? gears.map(({ it, tag, count }) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-gear="' + it.uid + '">鑲嵌到' + esc(it.name) + (count > 1 ? ' ×' + count : '') + '（' + tag + '）</button>').join('')
         : '<span class="muted">沒有可鑲嵌的裝備</span>') + '</div>';
   });
   html += '<h3 class="section-title">裝備鑲嵌狀態</h3>';
   if (!gears.length) html += '<p class="muted">還沒有裝備，先去商店買或打怪掉落。</p>';
-  gears.forEach(({ it, tag }) => {
-    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b> <span class="tag">' + tag + '</span>' +
+  gears.forEach(({ it, tag, count }) => {
+    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + (count > 1 ? ' ×' + count : '') + '</b> <span class="tag">' + tag + '</span>' +
       '<div class="sub">' + (it.card ? '🃏 ' + esc(it.card.name) + '（' + esc(itemLabel(it.card)) + '）' : '尚未鑲嵌卡片') + '</div></div>' +
       (it.card ? '<button class="btn" data-action="removecard" data-gear="' + it.uid + '">取下卡片</button>' : '') + '</div>';
   });
