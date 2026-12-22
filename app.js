@@ -438,7 +438,9 @@ async function loadSave(onSlow) {
         const raw = username && localStorage.getItem('elan_save_backup_' + username);
         if (raw) {
           const local = normalizeSave(JSON.parse(raw));
-          if ((local.savedAt || 0) > (save.savedAt || 0)) {
+          // 本機備份只有在進度真的比較多時才還原，避免舊裝置備份把等級蓋回去
+          const progressScore = (sv) => (sv.characters || []).reduce((sum, c) => sum + (c ? (c.level || 1) * 100000 + (c.exp || 0) + (c.zeny || 0) : 0), 0);
+          if ((local.savedAt || 0) > (save.savedAt || 0) && progressScore(local) > progressScore(save)) {
             save = local;
             setTimeout(() => { scheduleSave(); if (typeof toast === 'function') toast('💾 已還原本機備份的進度'); }, 500);
           }
