@@ -3686,12 +3686,11 @@ function panelRefine() {
   return html;
 }
 
+let selectedCardGearUid = null;
 function panelCard() {
-  let html = '<p class="muted">打怪掉落卡片，鑲嵌到裝備可獲得額外加成。每件裝備可鑲嵌 1 張，換卡時舊卡會回到背包。裝備中和背包裡的裝備都能鑲。</p>';
   const cards = char.inventory.filter((i) => i.type === 'card');
   const gears = [];
   EQUIP_SLOTS.forEach(([slot]) => { const it = equippedItem(slot); if (it) gears.push({ it, tag: '裝備中・' + SLOT_NAMES[slot], count: 1 }); });
-  // 背包裡同名同精煉同卡片的裝備收成一格 ×N，鑲嵌/取卡一次處理其中一件
   const gearSeen = {};
   char.inventory.filter((i) => EQUIP_TYPES.includes(i.type) && !isEquippedItem(i))
     .forEach((it) => {
@@ -3699,9 +3698,26 @@ function panelCard() {
       if (gearSeen[key]) gearSeen[key].count++;
       else { const g = { it, tag: '背包・' + (SLOT_NAMES[it.type] || ''), count: 1 }; gearSeen[key] = g; gears.push(g); }
     });
-  html += '<h3 class="section-title">持有的卡片（' + cards.length + ' 張）</h3>';
+  const selected = gears.find(({ it }) => it.uid === selectedCardGearUid);
+  if (!selected) {
+    // 第一步：選裝備
+    let html = '<p class="muted">先點一件裝備，再選要鑲的卡片。每件裝備可鑲 1 張，換卡時舊卡會回到背包。</p>';
+    html += '<h3 class="section-title">① 選擇裝備</h3>';
+    if (!gears.length) html += '<p class="muted">還沒有裝備，先去商店買或打怪掉落。</p>';
+    gears.forEach(({ it, tag, count }) => {
+      html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + (count > 1 ? ' ×' + count : '') + '</b> <span class="tag">' + tag + '</span>' +
+        '<div class="sub">' + (it.card ? '🃏 已鑲 ' + esc(it.card.name) + '（' + esc(itemLabel(it.card)) + '）' : '尚未鑲嵌卡片') + '</div></div>' +
+        '<button class="btn primary" data-action="cardgear" data-gear="' + it.uid + '">選這件</button></div>';
+    });
+    return html;
+  }
+  // 第二步：選卡片
+  const gear = selected.it;
+  let html = '<button class="btn" data-action="cardback">← 返回選裝備</button>';
+  html += '<h3 class="section-title">② 選擇卡片鑲嵌到「' + esc(itemName(gear)) + '」</h3>';
+  html += '<p class="muted">' + (gear.card ? '目前鑲的是 🃏 ' + esc(gear.card.name) + '，換卡時舊卡會回到背包。' : '這件裝備還沒鑲卡。') + '</p>';
+  if (gear.card) html += '<button class="btn" data-action="removecard" data-gear="' + gear.uid + '">取下目前卡片</button>';
   if (!cards.length) html += '<p class="muted">還沒有卡片，多打怪碰碰運氣！</p>';
-  // 同名卡片收成一格 ×N，鑲嵌時自動用數值最強的那張
   const cardPower = (c) => (c.atk || 0) + (c.matk || 0) + (c.def || 0) + (c.hp || 0) / 10 + (c.sp || 0) / 10;
   const cardGroups = {};
   cards.forEach((c) => {
@@ -3711,17 +3727,8 @@ function panelCard() {
   });
   Object.values(cardGroups).forEach(({ best: c, count }) => {
     html += '<div class="list-row"><div class="grow"><b>🃏 ' + esc(c.name) + (count > 1 ? ' ×' + count : '') + '</b>' +
-      '<div class="sub">' + esc(itemLabel(c)) + (count > 1 ? '（鑲嵌時用最強的一張）' : '') + '</div></div>' +
-      (gears.length
-        ? gears.map(({ it, tag, count }) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-cardname="' + esc(c.name) + '" data-gear="' + it.uid + '">鑲嵌到' + esc(it.name) + (count > 1 ? ' ×' + count : '') + '（' + tag + '）</button>').join('')
-        : '<span class="muted">沒有可鑲嵌的裝備</span>') + '</div>';
-  });
-  html += '<h3 class="section-title">裝備鑲嵌狀態</h3>';
-  if (!gears.length) html += '<p class="muted">還沒有裝備，先去商店買或打怪掉落。</p>';
-  gears.forEach(({ it, tag, count }) => {
-    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + (count > 1 ? ' ×' + count : '') + '</b> <span class="tag">' + tag + '</span>' +
-      '<div class="sub">' + (it.card ? '🃏 ' + esc(it.card.name) + '（' + esc(itemLabel(it.card)) + '）' : '尚未鑲嵌卡片') + '</div></div>' +
-      (it.card ? '<button class="btn" data-action="removecard" data-gear="' + it.uid + '">取下卡片</button>' : '') + '</div>';
+      '<div class="sub">' + esc(itemLabel(c)) + (count > 1 ? '（用最強的一張）' : '') + '</div></div>' +
+      '<button class="btn primary" data-action="embed" data-uid="' + c.uid + '" data-cardname="' + esc(c.name) + '" data-gear="' + gear.uid + '">鑲嵌這張</button></div>';
   });
   return html;
 }
@@ -4087,6 +4094,8 @@ function handleAction(d) {
       break;
     }
     case 'gocard': openPanel('card'); break;
+    case 'cardgear': selectedCardGearUid = d.gear; break;
+    case 'cardback': selectedCardGearUid = null; break;
     case 'potion': usePotion(d.k, true); break;
     case 'buy': {
       const s = DATA.shop.find((x) => x.id === d.id);
