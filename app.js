@@ -227,6 +227,7 @@ function normalizeSave(s) {
 let saveRetryTimer = null, saveFailNotifiedAt = 0;
 // 只有成功讀到伺服器存檔（或本機備份）後才允許寫入，避免讀取失敗時的空存檔覆蓋真進度。
 let saveLoaded = false;
+let saveBaseAt = 0; // 本機進度所依據的伺服器存檔時間，防舊分頁覆蓋新進度
 function backupSaveLocal() {
   if (!save || !username || !saveLoaded) return;
   try {
@@ -266,7 +267,8 @@ async function putSave(force) {
   if (!force && awayFromGame()) return;
   backupSaveLocal();
   try {
-    const bodyText = JSON.stringify({ save });
+    const sentSavedAt = save.savedAt || 0;
+    const bodyText = JSON.stringify({ save, baseSavedAt: saveBaseAt });
     const res = await fetch('/api/save', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -280,7 +282,26 @@ async function putSave(force) {
       if (typeof toast === 'function') toast('⚠️ 登入已過期，進度已備份在本機，請重新登入後繼續');
       return;
     }
+    if (res.status === 409) {
+      // 伺服器有較新進度（例如掛機結算或其他分頁）：改用伺服器進度，不回溯
+      try {
+        const data = await res.json();
+        if (data && data.save) {
+          const slot = save.activeSlot;
+          save = normalizeSave(data.save);
+          saveBaseAt = save.savedAt || 0;
+          if (inGame && save.characters[slot]) {
+            char = save.characters[slot];
+            calcDerived(); buildHotbar(); updateHud(); sendJoin(true);
+          }
+          backupSaveLocal();
+          if (typeof toast === 'function') toast('💾 已同步伺服器最新進度');
+        }
+      } catch (e) { /* 下次存檔再同步 */ }
+      return;
+    }
     if (!res.ok) throw new Error('save http ' + res.status);
+    saveBaseAt = Math.max(saveBaseAt, sentSavedAt);
     clearTimeout(saveRetryTimer); saveRetryTimer = null;
   } catch (e) {
     // 失敗自動重試（進度已備份在本機，不跳提醒打擾玩家）
@@ -318,7 +339,7 @@ function settleOnReturn() {
         const fresh = normalizeSave(data.save);
         const freshChar = fresh.characters[slot];
         if (freshChar && freshChar.offlineReport) {
-          save = fresh; char = freshChar;
+          save = fresh; char = freshChar; saveBaseAt = save.savedAt || 0;
           calcDerived(); buildHotbar(); updateHud(); sendJoin(true);
           offlineSettlement();
         }
@@ -411,6 +432,7 @@ async function loadSave(onSlow) {
       if (status === 401) throw new Error('登入已過期，請重新登入');
       if (!ok) throw new Error((data && data.error) || '讀取存檔失敗');
       save = normalizeSave(data ? data.save : null);
+      saveBaseAt = save.savedAt || 0;
       saveLoaded = true;
       try {
         const raw = username && localStorage.getItem('elan_save_backup_' + username);

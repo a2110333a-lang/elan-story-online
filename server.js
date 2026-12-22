@@ -369,6 +369,11 @@ async function handleApi(req, res, url) {
     if (Buffer.byteLength(JSON.stringify(body.save)) > SAVE_MAX_BYTES) {
       return sendJson(res, 413, { error: '存檔過大（上限 512KB）。' });
     }
+    // 防進度回溯：舊分頁/舊裝置的存檔不能覆蓋伺服器較新的進度（含掛機結算）
+    const existing = await getSave(auth.sub);
+    if (existing && typeof body.baseSavedAt === 'number' && (existing.savedAt || 0) > body.baseSavedAt + 1000) {
+      return sendJson(res, 409, { error: '伺服器上有較新的進度', save: existing });
+    }
     await putSave(auth.sub, body.save);
     return sendJson(res, 200, { ok: true });
   }
