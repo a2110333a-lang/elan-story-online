@@ -1061,7 +1061,7 @@ const MONSTER_SPRITE_ORDER = ['slime','mushroom','wild_rabbit','bee','plains_wol
 const monsterAtlas = new Image();
 let monsterAtlasReady = false;
 monsterAtlas.onload = () => { monsterAtlasReady = true; };
-monsterAtlas.src = '/monsters.webp?v=20261222x';
+monsterAtlas.src = '/monsters.webp?v=20261222z';
 function drawMonster(ctx, x, y, def, t, hurtFlash, hurtFx) {
   const size = def.size || 26;
   const s = size / 26;
