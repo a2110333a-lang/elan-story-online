@@ -3677,9 +3677,17 @@ function panelCard() {
     .forEach((it) => gears.push({ it, tag: '背包・' + (SLOT_NAMES[it.type] || '') }));
   html += '<h3 class="section-title">持有的卡片（' + cards.length + ' 張）</h3>';
   if (!cards.length) html += '<p class="muted">還沒有卡片，多打怪碰碰運氣！</p>';
+  // 同名卡片收成一格 ×N，鑲嵌時自動用數值最強的那張
+  const cardPower = (c) => (c.atk || 0) + (c.matk || 0) + (c.def || 0) + (c.hp || 0) / 10 + (c.sp || 0) / 10;
+  const cardGroups = {};
   cards.forEach((c) => {
-    html += '<div class="list-row"><div class="grow"><b>🃏 ' + esc(c.name) + '</b>' +
-      '<div class="sub">' + esc(itemLabel(c)) + '</div></div>' +
+    const g = cardGroups[c.name] || (cardGroups[c.name] = { best: c, count: 0 });
+    g.count++;
+    if (cardPower(c) > cardPower(g.best)) g.best = c;
+  });
+  Object.values(cardGroups).forEach(({ best: c, count }) => {
+    html += '<div class="list-row"><div class="grow"><b>🃏 ' + esc(c.name) + (count > 1 ? ' ×' + count : '') + '</b>' +
+      '<div class="sub">' + esc(itemLabel(c)) + (count > 1 ? '（鑲嵌時用最強的一張）' : '') + '</div></div>' +
       (gears.length
         ? gears.map(({ it, tag }) => '<button class="btn" data-action="embed" data-uid="' + c.uid + '" data-gear="' + it.uid + '">鑲嵌到' + esc(it.name) + '（' + tag + '）</button>').join('')
         : '<span class="muted">沒有可鑲嵌的裝備</span>') + '</div>';
@@ -3753,20 +3761,34 @@ function panelWarehouse() {
     '<input type="number" id="whZenyAmt" min="1" placeholder="金額" style="width:110px">' +
     '<button class="btn" data-action="wh-zeny-in">存入</button>' +
     '<button class="btn" data-action="wh-zeny-out">領出</button></div>';
+  // 同名同精煉同卡片收成一格 ×N（跟背包一樣）
+  const stackKey = (it) => [it.name, it.refine || 0, it.card ? it.card.name : ''].join('|');
+  const stackList = (items) => {
+    const groups = {};
+    items.forEach((it, idx) => {
+      const g = groups[stackKey(it)] || (groups[stackKey(it)] = { it, idx, count: 0 });
+      g.count++;
+    });
+    return Object.values(groups);
+  };
   html += '<h3 class="section-title">倉庫物品（' + wh.items.length + '/' + cap + '）</h3>';
   if (!wh.items.length) html += '<p class="muted">倉庫是空的。</p>';
-  wh.items.forEach((it, idx) => {
-    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
+  stackList(wh.items).forEach(({ it, idx, count }) => {
+    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + (count > 1 ? ' ×' + count : '') + '</b>' +
       '<div class="sub">' + esc(itemLabel(it)) + '</div></div>' +
-      '<button class="btn primary" data-action="wh-out" data-i="' + idx + '">取出</button></div>';
+      '<button class="btn primary" data-action="wh-out" data-i="' + idx + '">取出</button>' +
+      (count > 1 ? '<button class="btn" data-action="wh-out-all" data-name="' + esc(it.name) + '" data-refine="' + (it.refine || 0) + '" data-card="' + esc(it.card ? it.card.name : '') + '">全部取出 ×' + count + '</button>' : '') +
+      '</div>';
   });
   html += '<h3 class="section-title">背包物品（點存入放進倉庫）</h3>';
   const movable = char.inventory.filter((i) => !isEquippedItem(i));
   if (!movable.length) html += '<p class="muted">背包沒有可存入的物品（裝備中的不算）。</p>';
-  movable.forEach((it) => {
-    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
+  stackList(movable).forEach(({ it, count }) => {
+    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + (count > 1 ? ' ×' + count : '') + '</b>' +
       '<div class="sub">' + esc(itemLabel(it)) + '</div></div>' +
-      '<button class="btn" data-action="wh-in" data-uid="' + it.uid + '">存入</button></div>';
+      '<button class="btn" data-action="wh-in" data-uid="' + it.uid + '">存入</button>' +
+      (count > 1 ? '<button class="btn" data-action="wh-in-all" data-name="' + esc(it.name) + '" data-refine="' + (it.refine || 0) + '" data-card="' + esc(it.card ? it.card.name : '') + '">全部存入 ×' + count + '</button>' : '') +
+      '</div>';
   });
   return html;
 }
@@ -4161,6 +4183,32 @@ function handleAction(d) {
       const wh = whTab === 'personal' ? char.warehouse : save.sharedWarehouse;
       const it = wh.items[+d.i];
       if (it) { char.inventory.push(it); wh.items.splice(+d.i, 1); }
+      break;
+    }
+    case 'wh-in-all': case 'wh-out-all': {
+      const wh = whTab === 'personal' ? char.warehouse : save.sharedWarehouse;
+      const cap = whTab === 'personal' ? 30 : 50;
+      const match = (it) => it.name === d.name && (it.refine || 0) === (+d.refine || 0) &&
+        (it.card ? it.card.name : '') === (d.card || '');
+      if (d.action === 'wh-in-all') {
+        const group = char.inventory.filter((it) => match(it) && !isEquippedItem(it));
+        const room = Math.max(0, cap - wh.items.length);
+        if (!group.length) break;
+        if (!room) { toast('倉庫已滿（' + cap + ' 格）'); break; }
+        const moving = group.slice(0, room);
+        const uids = new Set(moving.map((it) => it.uid));
+        wh.items.push(...moving);
+        char.inventory = char.inventory.filter((it) => !uids.has(it.uid));
+        toast(moving.length < group.length
+          ? '倉庫只剩 ' + room + ' 格，已存入 ' + moving.length + ' 件「' + d.name + '」'
+          : '已全部存入 ' + moving.length + ' 件「' + d.name + '」');
+      } else {
+        const group = wh.items.filter(match);
+        if (!group.length) break;
+        char.inventory.push(...group);
+        wh.items = wh.items.filter((it) => !match(it));
+        toast('已全部取出 ' + group.length + ' 件「' + d.name + '」');
+      }
       break;
     }
     case 'wh-zeny-in': case 'wh-zeny-out': {
