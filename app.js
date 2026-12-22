@@ -3599,9 +3599,16 @@ function panelBag() {
     if (isEquippedItem(it)) return;
     sameCounts[sameKey(it)] = (sameCounts[sameKey(it)] || 0) + 1;
   });
+  // 一樣的道具收在一起顯示 ×N（裝備中的單獨列）
+  const shownKeys = new Set();
   char.inventory.forEach((it) => {
     const equipped = isEquippedItem(it);
-    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + '</b>' +
+    const count = equipped ? 1 : (sameCounts[sameKey(it)] || 1);
+    if (!equipped) {
+      if (shownKeys.has(sameKey(it))) return;
+      shownKeys.add(sameKey(it));
+    }
+    html += '<div class="list-row"><div class="grow"><b>' + esc(itemName(it)) + (count > 1 ? ' ×' + count : '') + '</b>' +
       '<span class="tag">' + (SLOT_NAMES[it.type] || { card: '卡片', misc: '雜物' }[it.type] || it.type) + '</span>' +
       (equipped ? '<span class="tag gold">裝備中</span>' : '') +
       '<div class="sub">' + esc(itemLabel(it)) + '　售價 ' + fmt(sellPrice(it)) + ' Zeny</div></div>';
@@ -3609,8 +3616,8 @@ function panelBag() {
       html += '<button class="btn primary" data-action="equip" data-uid="' + it.uid + '">裝備</button>';
     if (it.type === 'card') html += '<button class="btn primary" data-action="gocard">🃏 去鑲嵌</button>';
     if (!equipped) html += '<button class="btn" data-action="sell" data-uid="' + it.uid + '">賣出</button>';
-    if (!equipped && sameCounts[sameKey(it)] > 1)
-      html += '<button class="btn" data-action="sellall" data-uid="' + it.uid + '">全賣 ×' + sameCounts[sameKey(it)] + '</button>';
+    if (!equipped && count > 1)
+      html += '<button class="btn" data-action="sellall" data-uid="' + it.uid + '">全賣 ×' + count + '</button>';
     html += '</div>';
   });
   return html;
