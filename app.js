@@ -228,6 +228,7 @@ let saveRetryTimer = null, saveFailNotifiedAt = 0;
 // 只有成功讀到伺服器存檔（或本機備份）後才允許寫入，避免讀取失敗時的空存檔覆蓋真進度。
 let saveLoaded = false;
 let saveBaseAt = 0; // 本機進度所依據的伺服器存檔時間，防舊分頁覆蓋新進度
+const progressScoreOf = (sv) => ((sv && sv.characters) || []).reduce((sum, c) => sum + (c ? (c.level || 1) * 1000000 + (c.exp || 0) * 10 + (c.zeny || 0) : 0), 0);
 function backupSaveLocal() {
   if (!save || !username || !saveLoaded) return;
   try {
@@ -287,8 +288,16 @@ async function putSave(force) {
       try {
         const data = await res.json();
         if (data && data.save) {
+          const serverSave = normalizeSave(data.save);
+          if (progressScoreOf(save) > progressScoreOf(serverSave)) {
+            // 本機進度比伺服器多（例如結算 based on 舊存檔）：保留本機，重新上傳
+            saveBaseAt = serverSave.savedAt || 0;
+            save.savedAt = Date.now();
+            setTimeout(() => putSave(true), 300);
+            return;
+          }
           const slot = save.activeSlot;
-          save = normalizeSave(data.save);
+          save = serverSave;
           saveBaseAt = save.savedAt || 0;
           if (inGame && save.characters[slot]) {
             char = save.characters[slot];
@@ -338,7 +347,7 @@ function settleOnReturn() {
         const slot = save.activeSlot;
         const fresh = normalizeSave(data.save);
         const freshChar = fresh.characters[slot];
-        if (freshChar && freshChar.offlineReport) {
+        if (freshChar && freshChar.offlineReport && progressScoreOf(fresh) >= progressScoreOf(save)) {
           save = fresh; char = freshChar; saveBaseAt = save.savedAt || 0;
           calcDerived(); buildHotbar(); updateHud(); sendJoin(true);
           offlineSettlement();

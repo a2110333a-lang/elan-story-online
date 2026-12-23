@@ -1459,8 +1459,10 @@ async function offlineAutoTick() {
       let changed = false;
       for (const c of save.characters) {
         if (!c || !c.offlineAuto || !c.offlineAuto.on) continue;
-        const stale = now - numSim(c.offlineAuto.startedAt, 0) > 20000;
-        if (onlineIds.has(userId) && !stale) continue; // 正在玩，心跳正常
+        // 玩家還連著（包含切到背景的分頁）就不在背景結算，避免結算 based on 舊存檔、
+        // 玩家回來同步時把剛打到的進度蓋回去。切回畫面時由 GET /api/save 結算；
+        // 關掉頁面（連線斷開）才由 tick 持續結算。
+        if (onlineIds.has(userId)) continue;
         if (simulateOfflineAuto(c, now, { minSec: 15, keepGoing: true, mergeReport: true })) changed = true;
       }
       if (changed) { save.savedAt = now; await putSave(userId, save); }
