@@ -2619,16 +2619,16 @@ function drawPlayerEntity(p, now, isMe) {
     job: p.job || 'novice', facing: face, walk, secondJob: !!p.secondJob,
     attack, hurt, idle: now + (isMe ? 0 : (p.id || 0) * 137), equip
   });
-  nameTag(p.x, p.y - 92, (isMe ? '▼ ' : '') + p.name,
+  nameTag(p.x, p.y - 120, (isMe ? '▼ ' : '') + p.name,
     isMe ? '#ffe27a' : (isPartyMember(p.id) ? '#7be495' : '#6db3ff'),
     'Lv.' + (p.level || 1) + ' ' + jobName({ job: p.job, secondJob: p.secondJob }));
-  if (p.maxHp) hpBar(p.x, p.y - 76, 48, p.hp / p.maxHp, '#3fae4d');
+  if (p.maxHp) hpBar(p.x, p.y - 104, 48, p.hp / p.maxHp, '#3fae4d');
   const b = bubbles[p.name];
   if (b && Date.now() < b.until) drawBubble(p.x, p.y - 112, b.text);
 }
 function drawNpc(n, now) {
   drawCharacter(ctx, n.x, n.y, 1, { hairStyle: n.hairStyle, hairColor: n.hairColor, job: n.job, idle: now + n.x });
-  nameTag(n.x, n.y - 92, n.name, '#a8e6a1', 'NPC');
+  nameTag(n.x, n.y - 120, n.name, '#a8e6a1', 'NPC');
   if (char && Math.hypot(char.x - n.x, char.y - n.y) < 120) drawBubble(n.x, n.y - 112, n.line);
 }
 function drawBubble(x, y, text) {
