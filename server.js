@@ -1470,7 +1470,7 @@ async function offlineAutoTick() {
   } catch (e) { console.error('[offline-tick]', e.message); }
   offlineTickRunning = false;
 }
-setInterval(offlineAutoTick, 20000).unref();
+setInterval(offlineAutoTick, 10 * 60 * 1000).unref(); // 10 分鐘一次，避免燒資料庫免費額度
 setInterval(aiTick, AI_TICK_MS).unref();
 setInterval(broadcastMonsters, 250).unref(); // 與 AI tick 同步，配合前端插值追怪不跳
 
