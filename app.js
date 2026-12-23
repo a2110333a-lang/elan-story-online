@@ -2136,7 +2136,7 @@ const canvas = $('gameCanvas');
 const ctx = canvas.getContext('2d');
 let viewW = 0, viewH = 0, dpr = 1;
 function resizeCanvas() {
-  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   viewW = window.innerWidth; viewH = window.innerHeight;
   canvas.width = viewW * dpr; canvas.height = viewH * dpr;
 }
@@ -2278,6 +2278,7 @@ function groundCanvas(mapId, themeName, theme) {
     g.fillStyle = 'rgba(90,130,70,.5)'; // 青苔
     for (let i = 0; i < 90; i++) { g.beginPath(); g.ellipse(rnd() * W, rnd() * H, 5 + rnd() * 12, 3 + rnd() * 5, 0, 0, Math.PI * 2); g.fill(); }
   }
+  for (const k of Object.keys(groundCache)) delete groundCache[k]; // 只留目前地圖，省記憶體
   groundCache[mapId] = cv;
   return cv;
 }
@@ -2652,6 +2653,7 @@ function drawBubble(x, y, text) {
   ctx.fillStyle = '#22304a'; ctx.textAlign = 'center'; ctx.fillText(t, x, y - 4);
 }
 function addFloater(x, y, text, color, size) {
+  if (floaters.length > 40) floaters.splice(0, floaters.length - 40);
   floaters.push({ x, y, text, color: color || '#fff', size: size || 18, at: performance.now() });
   if (floaters.length > 40) floaters.shift();
 }
