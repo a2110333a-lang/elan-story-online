@@ -715,6 +715,9 @@ function sanitizeCharacter(character, fallbackName) {
   };
 }
 
+const XMAS_END = Date.parse('2026-12-28T23:59:59+08:00');
+const xmasOn = () => Date.now() <= XMAS_END;
+const rollBell = (def) => (xmasOn() && (def.boss || def.elite || Math.random() < 0.15)) ? 1 : 0;
 function rollDrop(def) {
   // 卡片與裝備各自獨立判定；同一次只掉一件，卡片優先。
   if (Math.random() < (def.cardChance || 0)) {
@@ -899,6 +902,12 @@ function simulateOfflineAuto(c, now, opts) {
       c.hp = derived.maxHp; c.sp = derived.maxSp; // 升級回滿（與前端一致）
     }
     questProgressSim(c, def);
+    if (rollBell(def)) {
+      if (c.inventory.length < OFFLINE_INVENTORY_CAP) {
+        c.inventory.push({ uid: 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), name: '聖誕鈴鐺', type: 'event', atk: 0, matk: 0, def: 0, hp: 0, sp: 0, refine: 0, card: null });
+        report.items.push('聖誕鈴鐺');
+      } else { overflowDrops++; c.zeny += 50; report.zeny += 50; }
+    }
     const drop = rollDrop(def);
     if (drop) {
       if (c.inventory.length < OFFLINE_INVENTORY_CAP) {
@@ -982,6 +991,7 @@ function killMonster(monster) {
       exp: def.exp,
       zeny: Math.max(0, Math.round((def.zeny * c.damage) / totalDamage)),
       item: rollDrop(def),
+      bell: rollBell(def),
       monsterName: def.name,
     });
   }

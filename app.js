@@ -1894,7 +1894,7 @@ function handleWs(msg) {
       if (aType === 'aoe') spawnFx({ kind: 'ring', x: hx, y: hy, r: 95, dur: 420, color: '#c9a8ff' });
       break;
     }
-    case 'reward': onReward(msg.exp || 0, msg.zeny || 0, msg.item || null, msg.monsterName || '', !!msg.partyShare);
+    case 'reward': onReward(msg.exp || 0, msg.zeny || 0, msg.item || null, msg.monsterName || '', !!msg.partyShare, msg.bell || 0);
       break;
     case 'damage': onDamage(msg.amount || 0, msg.monsterName || '怪物');
       break;
@@ -1978,7 +1978,9 @@ function normalizeItem(item) {
   }
   return null;
 }
-function onReward(exp, zeny, item, monsterName, partyShare) {
+const XMAS_END = Date.parse('2026-12-28T23:59:59+08:00');
+const xmasOn = () => Date.now() <= XMAS_END;
+function onReward(exp, zeny, item, monsterName, partyShare, bell) {
   if (!char) return;
   if (!partyShare) sfxMonsterDie();
   if (item) sfxItem(); else if (zeny > 0) sfxCoin();
@@ -1990,6 +1992,7 @@ function onReward(exp, zeny, item, monsterName, partyShare) {
   const it = normalizeItem(item);
   if (it && it.potion) { char.potions[it.potion]++; systemChat('🎁 獲得藥水 ×1'); }
   else if (it) { char.inventory.push(it); systemChat('🎁 獲得物品：' + it.name); toast('獲得 ' + it.name + '！'); }
+  if (bell > 0) { for (let i = 0; i < bell; i++) char.inventory.push({ uid: uid(), name: '聖誕鈴鐺', type: 'event', atk: 0, matk: 0, def: 0, hp: 0, sp: 0, refine: 0, card: null }); systemChat('🔔 獲得聖誕鈴鐺 ×' + bell + '（集 10 個到商店換聖誕帽）'); addFloater(char.x, char.y - 104, '🔔 聖誕鈴鐺 +' + bell, '#ffd93d', 15); }
   // 討伐任務進度
   const def = DATA.monsters.find((d) => d.name === monsterName);
   if (char.quest && def && char.quest.defId === def.id && char.quest.count < char.quest.need) {
@@ -2331,6 +2334,7 @@ function drawWorld(now) {
     drawDeco(d, themeKey(mapDef(char.map)), theme, now);
   });
   if (themeKey(mapDef(char.map)) === 'town') drawTown(now);
+  if (themeKey(mapDef(char.map)) === 'town' && Date.now() <= Date.parse('2026-12-28T23:59:59+08:00')) drawXmas(now);
   if (themeKey(mapDef(char.map)) === 'canyon') drawLava(now);
   // 傳送門（地圖中央上方，點擊開地圖面板）
   drawPortal(WORLD().width / 2, 150, now);
@@ -2437,6 +2441,31 @@ function drawDeco(d, themeName, theme, now) {
     }
   }
   ctx.restore();
+}
+function drawXmas(now) {
+  const tx = WORLD().width / 2, ty = 430;
+  ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(tx, ty + 6, 70, 16, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#6b4a2a'; ctx.fillRect(tx - 9, ty - 26, 18, 30);
+  [[-64, -20, 128, 64], [-50, -78, 100, 60], [-34, -130, 68, 56]].forEach(([dx, dy, w, h]) => {
+    ctx.fillStyle = '#1e7a46'; ctx.beginPath();
+    ctx.moveTo(tx + dx, ty + dy + h); ctx.lineTo(tx, ty + dy); ctx.lineTo(tx + dx + w, ty + dy + h); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.beginPath();
+    ctx.moveTo(tx - w * 0.18, ty + dy + h * 0.34); ctx.lineTo(tx, ty + dy); ctx.lineTo(tx + w * 0.18, ty + dy + h * 0.34); ctx.closePath(); ctx.fill();
+  });
+  const cols = ['#ff5a5a', '#ffd93d', '#5ab0ff', '#ff9ad5'];
+  for (let i = 0; i < 26; i++) {
+    const a = i * 2.399, r = 12 + (i % 7) * 8, yy = ty - 150 + i * 5.2;
+    ctx.fillStyle = cols[i % 4]; ctx.globalAlpha = 0.65 + 0.35 * Math.sin(now / 300 + i);
+    ctx.beginPath(); ctx.arc(tx + Math.cos(a) * r, yy, 4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1; ctx.font = '26px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('⭐', tx, ty - 158);
+  ctx.fillStyle = 'rgba(255,255,255,.9)';
+  for (let i = 0; i < 90; i++) {
+    const sx = camera.x + ((i * 173 + now * 0.02 * (1 + (i % 3) * 0.4)) % (viewW + 40)) - 20;
+    const sy = camera.y + ((i * 211 + now * 0.05 * (1 + (i % 4) * 0.3)) % (viewH + 40)) - 20;
+    ctx.beginPath(); ctx.arc(sx, sy, 1.6 + (i % 3), 0, Math.PI * 2); ctx.fill();
+  }
 }
 function drawTown(now) {
   const houses = [
@@ -3687,7 +3716,13 @@ function sellPrice(it) {
 }
 
 function panelShop() {
-  let html = '<p>💰 持有 Zeny：<b>' + fmt(char.zeny) + '</b>　<span class="muted">在任何地圖都能遠端購物（冒險者公會宅配）</span></p>';
+  let html = '';
+  if (xmasOn()) {
+    const bells = char.inventory.filter((i) => i.name === '聖誕鈴鐺').length;
+    html += '<div class="list-row"><div class="grow"><b>🎄 聖誕活動（到 12/28）</b><div class="sub">打怪掉聖誕鈴鐺（菁英/BOSS 必掉），集 10 個換聖誕帽 ATK+6 DEF+14 HP+120。目前持有 🔔 ×' + bells + '</div></div>' +
+      '<button class="btn primary" data-action="xmas" ' + (bells < 10 ? 'disabled' : '') + '>兌換聖誕帽</button></div>';
+  }
+  html += '<p>💰 持有 Zeny：<b>' + fmt(char.zeny) + '</b>　<span class="muted">在任何地圖都能遠端購物（冒險者公會宅配）</span></p>';
   DATA.shop.forEach((s) => {
     const desc = s.type === 'potion'
       ? (s.healPct ? '回復 ' + s.healPct + '% HP' : '回復 ' + (s.spPct || 50) + '% SP')
@@ -4106,6 +4141,7 @@ function handleAction(d) {
     case 'unequip': if (EQUIP_TYPES.includes(d.slot)) char.equipped[d.slot] = null; calcDerived(); sendJoin(true); break;
     case 'sell': {
       const it = findItem(d.uid);
+      if (it && it.name === '聖誕鈴鐺' && xmasOn()) { toast('🔔 聖誕鈴鐺活動期間不能賣，集 10 個換聖誕帽'); break; }
       if (it && isEquippedItem(it)) { toast('裝備中的物品不能賣出，先卸下'); break; }
       if (it && confirm('賣出「' + itemName(it) + '」換取 ' + fmt(sellPrice(it)) + ' Zeny？')) {
         char.zeny += sellPrice(it);
@@ -4117,6 +4153,7 @@ function handleAction(d) {
     case 'sellall': {
       const it = findItem(d.uid);
       if (!it) break;
+      if (it.name === '聖誕鈴鐺' && xmasOn()) { toast('🔔 聖誕鈴鐺活動期間不能賣，集 10 個換聖誕帽'); break; }
       const key = (x) => [x.name, x.refine || 0, x.card ? x.card.name : ''].join('|');
       const group = char.inventory.filter((x) => key(x) === key(it) && !isEquippedItem(x));
       const total = group.reduce((sum, x) => sum + sellPrice(x), 0);
@@ -4146,6 +4183,15 @@ function handleAction(d) {
     case 'cardgear': selectedCardGearUid = d.gear; break;
     case 'cardback': selectedCardGearUid = null; break;
     case 'potion': usePotion(d.k, true); break;
+    case 'xmas': {
+      const bells = char.inventory.filter((i) => i.name === '聖誕鈴鐺');
+      if (bells.length < 10) { toast('聖誕鈴鐺還不夠（' + bells.length + '/10）'); break; }
+      const remove = new Set(bells.slice(0, 10).map((i) => i.uid));
+      char.inventory = char.inventory.filter((i) => !remove.has(i.uid));
+      char.inventory.push({ uid: uid(), name: '聖誕帽', type: 'helmet', atk: 6, matk: 0, def: 14, hp: 120, sp: 0, refine: 0, card: null });
+      sfxItem(); toast('🎅 換到聖誕帽！到背包裝備吧'); systemChat('🎅 兌換成功：聖誕帽');
+      break;
+    }
     case 'buy': {
       const s = DATA.shop.find((x) => x.id === d.id);
       if (!s || char.zeny < s.price) break;
