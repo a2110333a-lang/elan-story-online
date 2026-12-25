@@ -3565,7 +3565,7 @@ function panelStorySection() {
 const PANELS = [
   ['character', '🧑 角色'], ['bag', '🎒 背包'], ['shop', '🛒 商店'], ['refine', '🔨 精煉'],
   ['card', '🃏 卡片'], ['quest', '📜 任務'], ['warehouse', '🏦 倉庫'], ['map', '🗺️ 地圖'],
-  ['party', '🤝 隊伍'], ['online', '👥 在線'], ['settings', '⚙️ 設定']
+  ['party', '🤝 隊伍'], ['online', '👥 在線'], ['ranking', '🏆 排行'], ['settings', '⚙️ 設定']
 ];
 let whTab = 'personal';
 function openPanel(tab) {
@@ -3594,7 +3594,7 @@ function renderPanel() {
   const renderers = {
     character: panelCharacter, bag: panelBag, shop: panelShop, refine: panelRefine,
     card: panelCard, quest: panelQuest, warehouse: panelWarehouse, map: panelMap,
-    party: panelParty, online: panelOnline, settings: panelSettings
+    party: panelParty, online: panelOnline, ranking: panelRanking, settings: panelSettings
   };
   body.innerHTML = (renderers[panelTab] || panelCharacter)();
   bindPanelEvents(body);
@@ -3934,6 +3934,50 @@ function panelMap() {
   return html;
 }
 
+/* ---------------- 職業等級排行 ----------------
+   只在玩家打開排行面板時抓一次，不定時輪詢（伺服器另有 60 秒快取）。 */
+let rankingState = 'idle'; // idle | loading | ok | error
+let rankingRows = [];
+async function loadRanking() {
+  if (rankingState === 'loading') return;
+  rankingState = 'loading';
+  try {
+    const res = await fetch('/api/ranking', {
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    });
+    if (!res.ok) throw new Error('http ' + res.status);
+    const data = await res.json();
+    rankingRows = Array.isArray(data.ranking) ? data.ranking : [];
+    rankingState = 'ok';
+  } catch (e) {
+    rankingState = 'error';
+  }
+  if (panelTab === 'ranking' && !$('panelModal').classList.contains('hidden')) renderPanel();
+}
+function panelRanking() {
+  if (rankingState === 'idle') loadRanking();
+  let html = '<p class="muted">依 Job 等級排序（同 Job 等級比等級與經驗），前 50 名。</p>';
+  if (rankingState === 'loading' || rankingState === 'idle') {
+    return html + '<p>🏆 載入排行中…</p>';
+  }
+  if (rankingState === 'error') {
+    return html + '<p>排行載入失敗，可能是伺服器剛喚醒。</p>' +
+      '<button class="btn primary" id="rankingRetry">重新載入</button>';
+  }
+  if (!rankingRows.length) return html + '<p class="muted">目前還沒有角色上榜，打怪升級後再來看看吧！</p>';
+  const medals = ['🥇', '🥈', '🥉'];
+  rankingRows.forEach((r, i) => {
+    const mine = r.mine === true || (!token && save && save.characters.some((c) => c && c.name === r.name));
+    html += '<div class="list-row"' + (mine ? ' style="border:2px solid #f0b64a;background:rgba(240,182,74,.15)"' : '') + '>' +
+      '<div style="min-width:2.6em;text-align:center;font-size:1.1rem">' + (medals[i] || ('#' + (r.rank || i + 1))) + '</div>' +
+      '<div class="grow"><b>' + esc(r.name) + '</b>' + (mine ? '<span class="tag gold">你</span>' : '') +
+      '<div class="sub">' + jobIcon(r.job) + ' ' + esc(r.jobName || '') + '　Lv.' + r.level + '</div></div>' +
+      '<div style="text-align:right"><b>Job Lv.' + r.jobLevel + '</b></div></div>';
+  });
+  html += '<button class="btn" id="rankingRetry">🔄 重新整理排行</button>';
+  return html;
+}
+
 function panelOnline() {
   let html = '<p>' + (wsOpen ? '🟢 已連線' : '🟠 離線/重連中（本地模式）') + '　同地圖玩家會顯示在畫面上（藍色名字）。</p>';
   html += '<div class="list-row"><div class="grow"><b>' + esc(char.name) + '</b> <span class="tag gold">你</span>' +
@@ -4104,6 +4148,10 @@ function bindPanelEvents(body) {
     char.settings.autoSkills[cb.dataset.autoSkill] = cb.checked;
     scheduleSave();
   }));
+  const rankingRetryEl = body.querySelector('#rankingRetry');
+  if (rankingRetryEl) rankingRetryEl.addEventListener('click', () => {
+    rankingState = 'idle'; renderPanel();
+  });
   body.querySelectorAll('[data-action]').forEach((el) => {
     el.addEventListener('click', (ev) => {
       ev.stopPropagation();

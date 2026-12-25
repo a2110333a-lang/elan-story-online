@@ -173,6 +173,57 @@ async function getAllSaves() {
   return Object.entries(localDb.saves).map(([userId, e]) => ({ userId: Number(userId), save: e.data }));
 }
 
+// ---------------------------------------------------------------------------
+// 職業等級排行：依 Job 等級排序，記憶體快取 60 秒，避免多人開面板重複查 DB
+// ---------------------------------------------------------------------------
+
+const RANKING_CACHE_MS = 60 * 1000;
+const RANKING_LIMIT = 50;
+let rankingCache = { at: 0, rows: null };
+
+function rankingJobName(c) {
+  const job = (data.jobs || []).find((j) => j.id === c.job);
+  if (!job) return '初心者';
+  return c.secondJob && job.secondName ? job.secondName : job.name;
+}
+
+function buildRanking(allSaves) {
+  const rows = [];
+  for (const entry of allSaves || []) {
+    const save = entry && entry.save;
+    if (!save || !Array.isArray(save.characters)) continue;
+    for (const c of save.characters) {
+      if (!c || typeof c.name !== 'string' || !c.name.trim()) continue;
+      const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+      rows.push({
+        userId: entry.userId,
+        name: c.name.trim().slice(0, 24),
+        job: typeof c.job === 'string' ? c.job : 'novice',
+        jobName: rankingJobName(c),
+        level: Math.max(1, Math.floor(num(c.level, 1))),
+        jobLevel: Math.max(1, Math.floor(num(c.jobLevel, 1))),
+        exp: Math.max(0, num(c.exp, 0)),
+        jobExp: Math.max(0, num(c.jobExp, 0)),
+      });
+    }
+  }
+  rows.sort((a, b) =>
+    b.jobLevel - a.jobLevel ||
+    b.level - a.level ||
+    b.jobExp - a.jobExp ||
+    b.exp - a.exp ||
+    a.name.localeCompare(b.name, 'zh-Hant'));
+  return rows.slice(0, RANKING_LIMIT);
+}
+
+async function getRanking() {
+  const now = Date.now();
+  if (rankingCache.rows && now - rankingCache.at < RANKING_CACHE_MS) return rankingCache.rows;
+  const rows = buildRanking(await getAllSaves());
+  rankingCache = { at: now, rows };
+  return rows;
+}
+
 async function putSave(userId, save) {
   if (pgPool) {
     await pgPool.query(
@@ -316,6 +367,23 @@ async function handleApi(req, res, url) {
     let online = 0;
     for (const pl of players.values()) if (pl.joined) online++;
     return sendJson(res, 200, { registeredUsers: await countUsers(), onlineNow: online });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/ranking') {
+    // 只回角色名/職業/等級，不含帳號名稱；帶 token 時標記自己的角色
+    const auth = authFromRequest(req);
+    const rows = await getRanking();
+    return sendJson(res, 200, {
+      ranking: rows.map((r, i) => ({
+        rank: i + 1,
+        name: r.name,
+        job: r.job,
+        jobName: r.jobName,
+        level: r.level,
+        jobLevel: r.jobLevel,
+        mine: Boolean(auth && auth.sub === r.userId),
+      })),
+    });
   }
 
   if (req.method === 'GET' && pathname === '/api/data') {
